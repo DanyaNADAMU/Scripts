@@ -57,6 +57,7 @@ _media() {
                         '--cdn[Local CDN directory]:cdn directory:_files -/' \
                         '--cdn-url[Base URL printed with the result]:url:' \
                         '--no-latest[Publish without switching the latest pointer]' \
+                        '--republish[Overwrite a version that is already published]' \
                         '--delete[Delete files inside the target version that this build no longer produces]' \
                         '--dry-run[Print planned operations without writing]' \
                         '(-h --help)'{-h,--help}'[Display help message]'
@@ -69,6 +70,7 @@ _media() {
                         '--cdn[Local CDN directory]:cdn directory:_files -/' \
                         '--cdn-url[Base URL printed with the result]:url:' \
                         '--no-latest[Publish without switching the latest pointer]' \
+                        '--republish[Overwrite a version that is already published]' \
                         '--delete[Delete files inside the target version that this build no longer produces]' \
                         '--dry-run[Print planned operations without writing]' \
                         '(-h --help)'{-h,--help}'[Display help message]'

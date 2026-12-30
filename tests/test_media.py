@@ -150,15 +150,54 @@ def test_republish_overwrites_read_only_release(home, library, tmp_path):
     target.chmod(0o444)
 
     (library / "duck" / "v1" / "generated" / "duck_512.png").write_bytes(b"png-v2")
-    assert media.execute_publish("duck", "v1", cdn, base_dir=library) == 0
+    assert media.execute_publish("duck", "v1", cdn, base_dir=library, republish=True) == 0
     assert target.read_bytes() == b"png-v2"
     assert oct(target.stat().st_mode & 0o777) == oct(0o644)
+
+
+def test_publish_refuses_to_overwrite_a_published_version(home, library, tmp_path, capsys):
+    """Versions are write-once: the CDN serves them as immutable for a year."""
+    cdn = tmp_path / "cdn"
+    assert media.execute_publish("duck", "v1", cdn, base_dir=library) == 0
+
+    (library / "duck" / "v1" / "generated" / "duck_512.png").write_bytes(b"png-v2")
+    before = (cdn / "duck" / "v1" / "duck_512.png").read_bytes()
+
+    assert media.execute_publish("duck", "v1", cdn, base_dir=library) == 2
+    assert (cdn / "duck" / "v1" / "duck_512.png").read_bytes() == before
+    assert (cdn / "duck" / "latest").read_text(encoding="utf-8") == "v1\n"
+    assert "--republish" in capsys.readouterr().err
+
+
+def test_delete_requires_republish(home, library, tmp_path):
+    cdn = tmp_path / "cdn"
+    assert media.execute_publish("duck", "v1", cdn, base_dir=library) == 0
+
+    (library / "duck" / "v1" / "generated" / "duck_512.png").unlink()
+    assert media.execute_publish("duck", "v1", cdn, base_dir=library, delete_extra=True) == 2
+    assert (cdn / "duck" / "v1" / "duck_512.png").is_file()
+
+
+def test_dry_run_on_a_published_version_still_refuses_without_republish(home, library, tmp_path):
+    """`--dry-run` must predict the real outcome, not a friendlier one."""
+    cdn = tmp_path / "cdn"
+    assert media.execute_publish("duck", "v1", cdn, base_dir=library) == 0
+    assert media.execute_publish("duck", "v1", cdn, base_dir=library, dry_run=True) == 2
+    assert (
+        media.execute_publish("duck", "v1", cdn, base_dir=library, dry_run=True, republish=True)
+        == 0
+    )
 
 
 def test_publish_no_latest_leaves_pointer_untouched(home, library, tmp_path):
     cdn = tmp_path / "cdn"
     assert media.execute_publish("duck", "v1", cdn, base_dir=library) == 0
-    assert media.execute_publish("duck", "v1", cdn, base_dir=library, update_latest=False) == 0
+    assert (
+        media.execute_publish(
+            "duck", "v1", cdn, base_dir=library, update_latest=False, republish=True
+        )
+        == 0
+    )
     assert (cdn / "duck" / "latest").read_text(encoding="utf-8") == "v1\n"
 
 
@@ -167,7 +206,12 @@ def test_publish_delete_removes_files_this_build_no_longer_produces(home, librar
     assert media.execute_publish("duck", "v1", cdn, base_dir=library) == 0
 
     (library / "duck" / "v1" / "generated" / "duck_512.png").unlink()
-    assert media.execute_publish("duck", "v1", cdn, base_dir=library, delete_extra=True) == 0
+    assert (
+        media.execute_publish(
+            "duck", "v1", cdn, base_dir=library, delete_extra=True, republish=True
+        )
+        == 0
+    )
     assert not (cdn / "duck" / "v1" / "duck_512.png").exists()
     assert (cdn / "duck" / "v1" / "signed" / "duck_signed.png").is_file()
 

@@ -9,6 +9,17 @@ is a release without a description.
 
 ## [Unreleased]
 
+### Changed
+
+- **Published versions are write-once.** `media publish` (and
+  `media build --publish`) now refuses to write into a `<asset>/<version>/` that
+  already contains files, because the CDN serves those paths as `immutable` for
+  a year: a rewrite is invisible to every client that already cached it. A fix is
+  a new version; `--republish` is the explicit escape hatch for a version that
+  never left the build host, and `--delete` (which removes files from a published
+  version) requires it. The check runs before the first byte is written and also
+  under `--dry-run`, so a dry run cannot promise something the real run refuses.
+
 ## [v1.2.3] - 2026-12-30
 
 ### Changed
