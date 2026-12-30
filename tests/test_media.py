@@ -457,3 +457,38 @@ def test_keys_show_reports_the_certificate_mode(home, capsys, monkeypatch):
     out = capsys.readouterr().out
     assert "2 Authorize prompts per build" in out
     assert "0 bytes (Never leaves Bitwarden process)" in out
+
+
+def test_verify_names_the_generator_and_format(home, tmp_path, capsys):
+    """C2PA 2.x dropped `claim_generator`/`format`; the report must not say Unknown."""
+    Image = pytest.importorskip("PIL.Image")
+    src = tmp_path / "in.png"
+    Image.new("RGB", (512, 512), (1, 2, 3)).save(src)
+    signed = tmp_path / "out.png"
+    media.process_signing(
+        src,
+        signed,
+        author="T",
+        domain="example.org",
+        stamp=False,
+        no_watermark=True,
+        tsa_url="none",
+    )
+
+    media.inspect_image(signed)
+
+    out = capsys.readouterr().out
+    assert "Generator:  media" in out
+    assert "Format:     PNG" in out
+    assert "Unknown" not in out
+
+
+def test_claim_generator_label_accepts_both_shapes():
+    assert (
+        media._claim_generator_label(
+            {"claim_generator_info": [{"name": "media", "version": "2.0.0"}]}
+        )
+        == "media 2.0.0"
+    )
+    assert media._claim_generator_label({"claim_generator": "legacy/1"}) == "legacy/1"
+    assert media._claim_generator_label({}) == "Unknown"

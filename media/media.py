@@ -2640,6 +2640,25 @@ def echo_summary(
         print(f"    {C_RED}✗ Unverified: No cryptographic signatures, watermarks, or timestamps found.{C_RESET}\n")
 
 
+def _claim_generator_label(manifest: dict[str, Any]) -> str:
+    """Reads the generator from a C2PA manifest, old and new shapes.
+
+    C2PA 2.x replaced the `claim_generator` string with a `claim_generator_info`
+    list, so reading only the old key printed "Unknown" for every file this tool
+    produced.
+    """
+    info = manifest.get("claim_generator_info")
+    if isinstance(info, list) and info:
+        entry = info[0] or {}
+        name = entry.get("name") or ""
+        version = entry.get("version") or ""
+        label = f"{name} {version}".strip()
+        if label:
+            return label
+    legacy = manifest.get("claim_generator")
+    return str(legacy) if legacy else "Unknown"
+
+
 def inspect_image(
     image_path: Path,
     as_json: bool = False,
@@ -2750,8 +2769,10 @@ def inspect_image(
     if c2pa_data:
         active_label = c2pa_data.get("active_manifest")
         active = c2pa_data.get("manifests", {}).get(active_label, {})
-        claim_gen = active.get("claim_generator", "Unknown")
-        fmt = active.get("format", "Unknown")
+        claim_gen = _claim_generator_label(active)
+        # C2PA 2.x moved the format out of the manifest: it is a property of the
+        # asset, so read it from the file instead of printing "Unknown".
+        fmt = image_path.suffix.lstrip(".").upper() or "Unknown"
         title = active.get("title", "Untitled")
 
         val_display = c2pa_val_str
