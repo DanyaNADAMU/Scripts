@@ -91,6 +91,19 @@ jobs:
             rm -f "$dir/.SRCINFO.check"
           done
 
+      - name: Build the stable AUR package from its release tag
+        run: |
+          set -euo pipefail
+          # The recipe names a published tag, so it cannot be built inside this
+          # checkout the way the root PKGBUILD is: it fetches its own source and
+          # fails if the tag does not satisfy package(). That failure is exactly
+          # what went unnoticed until v1.2.2, so it is now built on every change.
+          work="$(mktemp -d)"
+          cp packaging/aur/scripts/PKGBUILD "$work/PKGBUILD"
+          chown -R builduser:builduser "$work"
+          su builduser -c "cd '$work' && makepkg -s --noconfirm"
+          ls -l "$work"/*.pkg.tar.zst
+
       - name: Build native package (.pkg.tar.zst)
         run: |
           su builduser -c "makepkg -s --noconfirm"
