@@ -1,6 +1,11 @@
 // =============================================================================
 // APT Hook: 99scripts
-// Description: Background update hook for nada.mu personal utilities.
-// Triggers on: 'apt update' (rate-limited to 24h, non-blocking & silent).
+// Description: Gated background update for the nada.mu utilities manager.
+// Triggers on: 'apt update' (gated to 24h, non-blocking & silent).
+//
+// Everything goes through 'scripts autoupdate run', which applies the opt-out
+// marker, the shared 24h stamp and the shared lock. '/etc/apt/apt.conf.d' is
+// only present on Debian, where the manager owns /usr/local/bin — on Arch the
+// packaged hook is check-only instead (docs/STANDARDS.md §8).
 // =============================================================================
-APT::Update::Post-Invoke { "if [ -x /usr/local/bin/scripts ]; then ( /usr/local/bin/scripts autoupdate apt >/dev/null 2>&1 & ); fi"; };
+APT::Update::Post-Invoke { "if [ -x /usr/local/bin/scripts ]; then ( /usr/local/bin/scripts autoupdate run --scope system >/dev/null 2>&1 & ); fi"; };

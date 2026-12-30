@@ -1,11 +1,11 @@
 [Unit]
-Description=Automated update for nada.mu personal utilities
+Description=Gated update for the nada.mu utilities manager
 Documentation=https://github.com/DanyaNADAMU/Scripts
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/scripts update -y
+ExecStart=/usr/local/bin/scripts autoupdate run --scope system
 StandardOutput=journal
 StandardError=journal

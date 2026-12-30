@@ -36,7 +36,7 @@ _scripts() {
                     ;;
                 autoupdate)
                     _arguments \
-                        '1:action:(status enable disable)' \
+                        '1:action:(status run check enable disable)' \
                         '2:target:(systemd shell cron apt pacman git all)' \
                         '--scope[Target scope]:scope:(user system)'
                     ;;
