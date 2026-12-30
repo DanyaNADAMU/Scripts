@@ -9,7 +9,7 @@
 # Contributor: DanyaNADAMU <git@nada.mu>
 
 pkgname=scripts-git
-pkgver=1.2.2
+pkgver=1.2.3
 pkgrel=1
 pkgdesc="Unified manager and personal utilities ecosystem for nada.mu"
 arch=('any')
