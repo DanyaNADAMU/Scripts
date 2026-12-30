@@ -9,6 +9,12 @@ is a release without a description.
 
 ## [Unreleased]
 
+### Changed
+- **The packaging files declare their own licence (`0BSD`).** `PKGBUILD` now
+  carries `SPDX-License-Identifier: 0BSD` with a comment separating it from the
+  upstream `MIT` in `license=()`, because Arch Linux RFC 0040/0052 licenses the
+  packaging sources, not the packaged software. No behaviour changes.
+
 ### Added
 
 - `packaging/aur/`: a stable `scripts` package built from the release tag with a
