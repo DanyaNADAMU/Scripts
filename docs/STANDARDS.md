@@ -106,8 +106,11 @@ shell function. The caller's interactive shell is irrelevant: `sh`/`dash`,
 and stderr.
 
 - The shebang is part of the contract: `#!/usr/bin/env bash` for shell
-  utilities, `#!/usr/bin/env -S uv run --script` with PEP 723 metadata for
-  Python. `/bin/bash` and `/usr/bin/env python3` are violations.
+  utilities. Python utilities that need third-party packages use
+  `#!/usr/bin/env -S uv run --script` with PEP 723 metadata; stdlib-only
+  utilities — including anything a systemd unit or a backup hook starts — keep
+  `#!/usr/bin/env python3` so they run without `uv`. `/bin/bash` and a bare
+  interpreter path are violations.
 - Flag completion exists for `bash`, `zsh` and `fish`. `sh` has no completion
   mechanism; it is reported as N/A and never advertised as supported.
 - Documented examples are POSIX `sh` and must pass `dash -n`.

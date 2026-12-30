@@ -62,6 +62,14 @@ Ideal for fresh servers or remote workstations. Installs all utilities automatic
 curl -fsSL https://raw.githubusercontent.com/DanyaNADAMU/Scripts/main/install.sh | bash
 ```
 
+**Pin the release for anything unattended.** `main` is a moving branch and is not
+an install source: a server bootstrap must name a release tag, so the exact code
+that landed is the code that runs:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/DanyaNADAMU/Scripts/main/install.sh | bash -s -- --ref v1.2.0
+```
+
 **Zero-Prompt Defaults:**
 * **Scope:** Automatically targets user space (`~/.local/bin`, no sudo required). If executed by `root`, automatically targets system space (`/usr/local/bin`).
 * **Category:** Synchronizes `all` declared utilities.
