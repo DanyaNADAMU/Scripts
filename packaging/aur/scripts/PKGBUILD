@@ -1,0 +1,70 @@
+# Maintainer: DanyaNADAMU <git@nada.mu>
+
+# Stable package: built from the release tag, never from a branch. 'main' is not
+# an install source (docs/STANDARDS.md §9), so pkgver and sha256sums move only
+# when a new tag is published.
+pkgname=scripts
+pkgver=1.2.1
+pkgrel=1
+pkgdesc="Unified manager and personal utilities ecosystem for nada.mu"
+arch=('any')
+url="https://github.com/DanyaNADAMU/Scripts"
+license=('MIT')
+depends=('bash' 'systemd')
+optdepends=(
+    'uv: for Python utilities (keylight, media, scan-reality, languagetool-portal)'
+    'rclone: for automated cloud backup utilities (backup-seadrive, backup-seafile, bisync-synced, gdrive-upload)'
+    'openrgb: for keyboard RGB backlight profile switching (keylight)'
+    'libnotify: for desktop notifications (bisync-synced)'
+    'btrfs-progs: for snapshot protection during bidirectional sync (bisync-synced)'
+    'blueman: for Bluetooth file transfer integration (bluetooth-send)'
+    'nautilus: for GNOME Files context menu integration'
+    'sshfs: for sshfs compatibility shim'
+)
+conflicts=('scripts-git')
+source=("https://github.com/DanyaNADAMU/Scripts/archive/v$pkgver.tar.gz")
+sha256sums=('48fefe4480d0ca11c9c523caa9eed19742483f575aeeb76039c184f2232d84ee')
+
+package() {
+    cd "$srcdir/Scripts-$pkgver"
+
+    # 1. CLI utilities declared in manifest.txt
+    install -dm755 "$pkgdir/usr/bin"
+    while IFS=: read -r src cmd cat desc; do
+        [[ -z "$src" || "$src" =~ ^[[:space:]]*# ]] && continue
+        if [ "$cmd" = "sshfs" ]; then
+            install -Dm755 "$src" "$pkgdir/usr/bin/sshfs-shim"
+            continue
+        fi
+        [ -f "$src" ] && install -Dm755 "$src" "$pkgdir/usr/bin/$cmd"
+    done < manifest.txt
+
+    install -Dm755 scripts "$pkgdir/usr/bin/scripts"
+
+    # 2. Manual pages
+    install -dm755 "$pkgdir/usr/share/man/man1"
+    for manfile in docs/man/man1/*.1; do
+        [ -f "$manfile" ] && install -Dm644 "$manfile" "$pkgdir/usr/share/man/man1/"
+    done
+
+    # 3. Shell completions
+    install -dm755 "$pkgdir/usr/share/bash-completion/completions"
+    install -dm755 "$pkgdir/usr/share/zsh/site-functions"
+    install -dm755 "$pkgdir/usr/share/fish/vendor_completions.d"
+    for f in completions/bash/*; do
+        [ -f "$f" ] && install -Dm644 "$f" "$pkgdir/usr/share/bash-completion/completions/"
+    done
+    for f in completions/zsh/*; do
+        [ -f "$f" ] && install -Dm644 "$f" "$pkgdir/usr/share/zsh/site-functions/"
+    done
+    for f in completions/fish/*; do
+        [ -f "$f" ] && install -Dm644 "$f" "$pkgdir/usr/share/fish/vendor_completions.d/"
+    done
+
+    # 4. ALPM hook — check-only: these files belong to the package, so a network
+    # fetch must never rewrite them (docs/STANDARDS.md §8).
+    install -dm755 "$pkgdir/usr/share/libalpm/hooks"
+    install -Dm644 hooks/pacman/99scripts.hook "$pkgdir/usr/share/libalpm/hooks/99scripts.hook"
+
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
