@@ -9,26 +9,10 @@ is a release without a description.
 
 ## [Unreleased]
 
-### Fixed
-
-- `scripts doctor` reports `/usr/bin` as the install path when the package owns
-  the files. It printed `/usr/local/bin`, a directory this manager writes to and
-  which the package never uses, so the reported path and the reported channel
-  contradicted each other.
-
-### Fixed
-
-- `scripts update` no longer writes a second copy of a package-provided binary
-  into a directory that precedes `/usr/bin` in `PATH`. With the packaged install
-  it put unmanaged copies in `/usr/local/bin` that shadowed the package: pacman
-  kept reporting a healthy install while every command executed the copy, and
-  the `sshfs` shim replaced the distribution binary of the same name. A system
-  sync now refuses when `/usr/bin/scripts` belongs to `pacman`, utilities
-  provided by another package are skipped by name, existing shadowing copies are
-  listed with the `rm` that removes them, and `scripts doctor` reports which
-  channel is actually installed.
+## [v1.2.3] - 2026-12-30
 
 ### Changed
+
 - **`media publish` projects a build into a local CDN directory**, and
   `media build --publish` chains it after a successful build. `generated/` is
   copied flat into `<asset>/<version>/`, `signed/` into `<version>/signed/`, the
@@ -56,17 +40,34 @@ is a release without a description.
 - **The watermark value is no longer printed** in build logs, and the derived
   secret prefix is gone from `keys gen --agent` output.
 
+### Added
+
+- `tests/test_media.py`: publication contract (layout, exclusions, `latest`
+  semantics, `--delete`, `--dry-run`, redaction, re-publish over `0444`) and
+  agent-backed signing (single prompt, exact key selection, fail-closed paths).
+
 ### Fixed
+
+- `scripts doctor` reports `/usr/bin` as the install path when the package owns
+  the files. It printed `/usr/local/bin`, a directory this manager writes to and
+  which the package never uses, so the reported path and the reported channel
+  contradicted each other.
+
+- `scripts update` no longer writes a second copy of a package-provided binary
+  into a directory that precedes `/usr/bin` in `PATH`. With the packaged install
+  it put unmanaged copies in `/usr/local/bin` that shadowed the package: pacman
+  kept reporting a healthy install while every command executed the copy, and
+  the `sshfs` shim replaced the distribution binary of the same name. A system
+  sync now refuses when `/usr/bin/scripts` belongs to `pacman`, utilities
+  provided by another package are skipped by name, existing shadowing copies are
+  listed with the `rm` that removes them, and `scripts doctor` reports which
+  channel is actually installed.
+
 - **Agent-bound certificates can sign again.** `media keys gen --agent` wrote a
   leaf certificate marked as a CA (`ca=True`, `key_cert_sign=True`), which libc2pa
   rejects with "the certificate is invalid"; the leaf is now an end-entity
   certificate. Anyone who bound keys with `--agent` before this change must re-run
   `media keys gen --agent`.
-
-### Added
-- `tests/test_media.py`: publication contract (layout, exclusions, `latest`
-  semantics, `--delete`, `--dry-run`, redaction, re-publish over `0444`) and
-  agent-backed signing (single prompt, exact key selection, fail-closed paths).
 
 ## [v1.2.2] - 2026-12-30
 
