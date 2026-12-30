@@ -11,7 +11,7 @@
 # an install source (docs/STANDARDS.md §9), so pkgver and sha256sums move only
 # when a new tag is published.
 pkgname=scripts
-pkgver=1.2.2
+pkgver=1.2.3
 pkgrel=1
 pkgdesc="Unified manager and personal utilities ecosystem for nada.mu"
 arch=('any')
@@ -30,7 +30,7 @@ optdepends=(
 )
 conflicts=('scripts-git')
 source=("https://github.com/DanyaNADAMU/Scripts/archive/v$pkgver.tar.gz")
-sha256sums=('6e66442bd95315fd502aeb77700dadb70a4f0ccb548c922d2cd5946fff00d862')
+sha256sums=('f3ec8244733379203e8692eb03188d673100d5acb2203c0333f3306c5f5a0a97')
 
 package() {
     cd "$srcdir/Scripts-$pkgver"
