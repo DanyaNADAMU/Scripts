@@ -8,7 +8,7 @@
 # ==============================================================================
 set -euo pipefail
 
-VERSION="1.2.0"
+VERSION="1.2.1"
 GITHUB_RAW="https://raw.githubusercontent.com/DanyaNADAMU/Scripts/main"
 GITHUB_RAW_RESOLVED=""
 COMMIT_SHA=""
@@ -115,7 +115,10 @@ acquire_source() {
     TMP_SOURCE_DIR="$(mktemp -d -t scripts-upstream.XXXXXX)"
     register_tmp "$TMP_SOURCE_DIR"
 
-    local tar_url="https://github.com/DanyaNADAMU/Scripts/archive/refs/heads/main.tar.gz"
+    # Honour the pinned ref: without it a pinned host would still take every
+    # binary and the manifest from the moving 'main' snapshot (STANDARDS §9).
+    local ref="${SCRIPTS_REF:-main}"
+    local tar_url="https://github.com/DanyaNADAMU/Scripts/archive/${ref}.tar.gz"
     local dl_ok=false
 
     if command -v tar &>/dev/null; then
