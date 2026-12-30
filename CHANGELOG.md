@@ -42,6 +42,11 @@ is a release without a description.
 
 ### Added
 
+- **`media` fish completion covers arguments, not just subcommands.** Asset and
+  version names come from `$ICONS_DIR`, `keys use` offers `agent`/`ssh-agent`/
+  `local`, `keys gen` and `build` offer their own flags, `--resize-mode` offers
+  its four values, and path options complete directories while every other
+  argument stops offering the whole home directory.
 - `tests/test_media.py`: publication contract (layout, exclusions, `latest`
   semantics, `--delete`, `--dry-run`, redaction, re-publish over `0444`) and
   agent-backed signing (single prompt, exact key selection, fail-closed paths).
