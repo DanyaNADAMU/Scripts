@@ -177,6 +177,13 @@ run without a fresh human decision. It is bounded as follows:
   `/usr/local/bin`, man pages, completions and the state directory. When a
   target file is owned by the package manager, the manager refuses the sync and
   names the correct command instead of overwriting it.
+- A package is the only owner of what it ships, and no directory the manager
+  writes to may shadow it: `~/.local/bin` and `/usr/local/bin` both precede
+  `/usr/bin` in `PATH`, so a copy there wins at exec time while `pacman` keeps
+  updating the file nobody runs. When `/usr/bin/scripts` is package-owned, the
+  manager therefore refuses a system sync and points at `pacman -Syu`; a
+  utility another package provides (`sshfs` is the case in point) is never
+  installed under that name, and user scope requires an explicit `--scope user`.
 - `uninstall` removes every artefact it created: binaries, man pages,
   completions, units, hooks, cron entries, the opt-out marker and the state
   directory.
