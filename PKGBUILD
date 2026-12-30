@@ -2,7 +2,7 @@
 # Contributor: DanyaNADAMU <git@nada.mu>
 
 pkgname=scripts-git
-pkgver=1.1.0.r67.gd536fe9
+pkgver=1.2.1
 pkgrel=1
 pkgdesc="Unified manager and personal utilities ecosystem for nada.mu"
 arch=('any')
@@ -100,4 +100,6 @@ package() {
     # a network fetch must never rewrite them (docs/STANDARDS.md §8).
     install -dm755 "$pkgdir/usr/share/libalpm/hooks"
     install -Dm644 hooks/pacman/99scripts.hook "$pkgdir/usr/share/libalpm/hooks/99scripts.hook"
+
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

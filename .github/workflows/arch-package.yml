@@ -9,6 +9,7 @@ on:
       - 'manifest.txt'
       - 'scripts'
       - 'hooks/**'
+      - 'packaging/**'
       - 'completions/**'
       - 'docs/**'
   pull_request:
@@ -19,6 +20,7 @@ on:
       - 'manifest.txt'
       - 'scripts'
       - 'hooks/**'
+      - 'packaging/**'
       - 'completions/**'
       - 'docs/**'
 
@@ -60,6 +62,27 @@ jobs:
       - name: Run Namcap linter on PKGBUILD
         run: |
           su builduser -c "namcap PKGBUILD || true"
+
+      - name: Validate the AUR package trees
+        run: |
+          set -euo pipefail
+          # 'scripts-git' is generated from the repository root; a hand edit here
+          # would silently publish a different package than the one CI builds.
+          diff -u PKGBUILD packaging/aur/scripts-git/PKGBUILD
+          diff -u .SRCINFO packaging/aur/scripts-git/.SRCINFO
+
+          # The stable package must describe the release the manager reports,
+          # otherwise 'scripts autoupdate check' compares two different versions.
+          manager_version="$(sed -n 's/^VERSION="\(.*\)"/\1/p' scripts)"
+          test -n "$manager_version"
+          grep -qx "pkgver=$manager_version" packaging/aur/scripts/PKGBUILD
+
+          for dir in packaging/aur/scripts packaging/aur/scripts-git; do
+            chown -R builduser:builduser "$dir"
+            su builduser -c "cd '$dir' && makepkg --printsrcinfo > .SRCINFO.check"
+            diff -u "$dir/.SRCINFO" "$dir/.SRCINFO.check"
+            rm -f "$dir/.SRCINFO.check"
+          done
 
       - name: Build native package (.pkg.tar.zst)
         run: |

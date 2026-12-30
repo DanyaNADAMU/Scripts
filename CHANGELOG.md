@@ -9,6 +9,17 @@ is a release without a description.
 
 ## [Unreleased]
 
+### Added
+
+- `packaging/aur/`: a stable `scripts` package built from the release tag with a
+  real `sha256`, and a generated `scripts-git` VCS package. `scripts` is what a
+  laptop should install: `main` is not an install source, so the version and the
+  checksum move only with a tag. CI now fails if `scripts-git` drifts from the
+  root `PKGBUILD`, or if the stable package's `pkgver` does not match the
+  manager's `VERSION`.
+- `LICENSE`: the `PKGBUILD` declared MIT while the repository carried no licence
+  file, which is not a licence.
+
 ## [v1.2.1] - 2026-12-30
 
 ### Fixed
