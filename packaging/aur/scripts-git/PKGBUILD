@@ -1,3 +1,10 @@
+# SPDX-License-Identifier: 0BSD
+#
+# The packaging files in this repository (PKGBUILD and the build helpers) are
+# released under 0BSD, as Arch Linux RFC 0040/0052 requires of packaging sources.
+# The packaged software itself stays under the upstream licence declared in
+# `license=()` below.
+#
 # Maintainer: DanyaNADAMU <git@nada.mu>
 # Contributor: DanyaNADAMU <git@nada.mu>
 
