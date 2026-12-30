@@ -27,6 +27,7 @@ import argparse
 import binascii
 import datetime
 import hashlib
+import hmac
 import io
 import base64
 import json
@@ -77,14 +78,39 @@ DEFAULT_KEY_PATH = DEFAULT_KEY_DIR / "es256_private.key"
 DEFAULT_CERT_PATH = DEFAULT_KEY_DIR / "es256_certs.pem"
 DEFAULT_CONFIG_FILE = DEFAULT_CONFIG_DIR / "c2pa.json"
 
-DEFAULT_DOMAIN = "nada.mu"
-DEFAULT_AUTHOR = "DanyaNADAMU <danya@nada.mu>"
-DEFAULT_POLICY_URL = "https://nada.mu/.well-known/security.txt"
+# Why these are env-overridable: the utility is portable and must not force one
+# owner's identity on every machine (AGENTS.md). The values below are the
+# historical seed written into ~/.config/nadamu/c2pa.json on first run; once that
+# file exists, it is the source of truth. Env vars exist so a headless or
+# non-owner host can be configured without a writable home directory.
+DEFAULT_DOMAIN = os.environ.get("MEDIA_DOMAIN", "nada.mu")
+DEFAULT_AUTHOR = os.environ.get("MEDIA_AUTHOR", "DanyaNADAMU <danya@nada.mu>")
+DEFAULT_POLICY_URL = os.environ.get(
+    "MEDIA_POLICY_URL", "https://nada.mu/.well-known/security.txt"
+)
 DEFAULT_SOURCE_TYPE = "http://cv.iptc.org/newscodes/digitalsourcetype/digitalCreation"
-DEFAULT_WATERMARK = "NADAMU"
+DEFAULT_WATERMARK = os.environ.get("MEDIA_WATERMARK", "NADAMU")
 DEFAULT_BW_ITEM = "c2pa-signer"
-DEFAULT_WATERMARK_CHALLENGE = b"c2pa:watermark:seed:v1:nada.mu"
+# Pinned on purpose: this challenge is part of the on-image watermark format, so
+# changing it invalidates verification of every asset signed before the change.
+# It stays overridable for a fresh, unrelated deployment that has no history.
+DEFAULT_WATERMARK_CHALLENGE = os.environ.get(
+    "MEDIA_WATERMARK_CHALLENGE", "c2pa:watermark:seed:v1:nada.mu"
+).encode("utf-8")
 DEFAULT_TSA_URL = "http://timestamp.digicert.com"
+
+# Domain separator for the single-prompt SSH-agent mode: one agent signature
+# feeds both the watermark secret and the C2PA signing key, never the same bytes.
+C2PA_KEY_HKDF_INFO = b"c2pa:signing-key:v1"
+
+# CDN publication (local filesystem only). No default directory: the destination
+# is always supplied by the caller (--cdn / MEDIA_CDN) because the park's layout
+# is not this repository's business.
+CDN_ENV_DIR = "MEDIA_CDN"
+CDN_ENV_URL = "MEDIA_CDN_URL"
+# Mirrors cdn-symlink.sh: one path component, no leading dot, no separators, and
+# `latest` is reserved for the pointer file.
+CDN_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 # ANSI Colors
 C_BLUE = "\033[1;34m"
@@ -629,16 +655,19 @@ def get_default_secret() -> str:
         return salt
     cfg = load_config()
     if cfg.get("signing_mode") == "ssh-agent":
-        try:
-            derived = derive_watermark_secret_from_ssh_agent(key_name=cfg.get("watermark_key_name"))
-            if derived:
-                return derived
-        except Exception:
-            pass
+        # No `except: pass` here: a locked agent or a rejected prompt must not
+        # silently downgrade the build to a different secret, which would produce
+        # a watermark nobody can verify.
+        derived = derive_watermark_secret_from_ssh_agent(key_name=cfg.get("watermark_key_name"))
+        if derived:
+            return derived
     if cfg.get("watermark_secret"):
         return str(cfg["watermark_secret"])
-    ident = f"{os.uname().nodename}-{os.getlogin() if hasattr(os, 'getlogin') else 'user'}-NADAMU"
-    return hashlib.sha256(ident.encode("utf-8")).hexdigest()
+    raise RuntimeError(
+        "No watermark secret available. Configure one of: $C2PA_WATERMARK_SECRET, "
+        "signing_mode=ssh-agent with an unlocked agent, or watermark_secret in "
+        f"{DEFAULT_CONFIG_FILE}."
+    )
 
 
 # ------------------------------------------------------------------------------
@@ -1016,7 +1045,10 @@ def generate_c2pa_certs_for_public_key(
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - datetime.timedelta(days=1))
         .not_valid_after(now + datetime.timedelta(days=1095))
-        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        # ca=False: this is the end-entity signing certificate. An earlier version
+        # declared it a CA (ca=True, key_cert_sign=True) and libc2pa rejected every
+        # signature with "the certificate is invalid".
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .add_extension(
             x509.KeyUsage(
                 digital_signature=True,
@@ -1024,8 +1056,8 @@ def generate_c2pa_certs_for_public_key(
                 key_encipherment=False,
                 data_encipherment=False,
                 key_agreement=False,
-                key_cert_sign=True,
-                crl_sign=True,
+                key_cert_sign=False,
+                crl_sign=False,
                 encipher_only=False,
                 decipher_only=False,
             ),
@@ -1191,6 +1223,199 @@ def ssh_agent_sign(sock_path: Path, key_blob: bytes, key_type: str, data: bytes)
         return sig_data
 
 
+def describe_agent_keys(keys: list[tuple[bytes, str, str]]) -> str:
+    """Lists key comments and types for diagnostics — never key material."""
+    return ", ".join(f"'{comment}' ({ktype})" for _, ktype, comment in keys) or "none"
+
+
+def select_agent_key(
+    keys: list[tuple[bytes, str, str]], wanted: str | None, purpose: str
+) -> tuple[bytes, str, str]:
+    """Finds the key whose comment matches `wanted`, case-insensitively.
+
+    Why no "first ECDSA/Ed25519 key" fallback: an agent usually holds server keys
+    too, and signing an asset with a key the caller never named silently breaks
+    both provenance and watermark verification. Refusing is the safe outcome.
+    """
+    if not wanted:
+        raise RuntimeError(
+            f"Refusing to choose a {purpose} SSH key without a configured name. "
+            "Set it in c2pa.json or pass the matching CLI flag."
+        )
+    for blob, ktype, comment in keys:
+        if wanted.lower() in (comment or "").lower():
+            return blob, ktype, comment
+    raise RuntimeError(
+        f"No SSH key matching '{wanted}' ({purpose}) is loaded in the agent. "
+        f"Available keys: {describe_agent_keys(keys)}."
+    )
+
+
+def watermark_challenge() -> bytes:
+    """The challenge signed by the agent to derive the watermark secret."""
+    configured = load_config().get("watermark_challenge")
+    if configured:
+        return str(configured).encode("utf-8")
+    return DEFAULT_WATERMARK_CHALLENGE
+
+
+def hkdf_sha256(ikm: bytes, info: bytes, length: int = 32) -> bytes:
+    """HKDF-SHA256 with an empty salt (RFC 5869 extract + expand)."""
+    prk = hmac.new(b"\x00" * hashlib.sha256().digest_size, ikm, hashlib.sha256).digest()
+    okm = b""
+    block = b""
+    counter = 1
+    while len(okm) < length:
+        block = hmac.new(prk, block + info + bytes([counter]), hashlib.sha256).digest()
+        okm += block
+        counter += 1
+    return okm[:length]
+
+
+def derive_ec_key_from_signature(signature: bytes) -> ec.EllipticCurvePrivateKey:
+    """Derives a deterministic NIST P-256 signing key from one Ed25519 signature.
+
+    Why a signature rather than the key: the agent never exports private keys, but
+    an Ed25519 signature over a fixed challenge is deterministic (RFC 8032), so
+    `media keys gen` and every later build derive the same key from a single
+    Authorize prompt. ECDSA signatures are randomised and must not be used here.
+    """
+    order = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+    scalar = int.from_bytes(hkdf_sha256(signature, C2PA_KEY_HKDF_INFO), "big") % order
+    if scalar == 0:
+        raise RuntimeError("Derived C2PA signing key is degenerate; refusing to sign.")
+    return ec.derive_private_key(scalar, ec.SECP256R1())
+
+
+def _require_agent_key(
+    keys: list[tuple[bytes, str, str]], name: str
+) -> tuple[bytes, str, str]:
+    """`select_agent_key`, but a miss is a clean CLI failure rather than a traceback."""
+    try:
+        return select_agent_key(keys, name, "C2PA signing")
+    except RuntimeError as e:
+        log_err(str(e))
+        log_info("Load the intended SSH key in Bitwarden Desktop, or bind one with: media keys gen --agent")
+        sys.exit(1)
+
+
+def _load_agent_cert_chain(cert_chain_pem: bytes | None, cfg: dict[str, Any]) -> bytes:
+    """Returns the public C2PA certificate chain for agent-backed signing."""
+    if cert_chain_pem:
+        return cert_chain_pem
+    if DEFAULT_CERT_PATH.is_file():
+        return DEFAULT_CERT_PATH.read_bytes()
+    if cfg.get("c2pa_cert_pem"):
+        return str(cfg["c2pa_cert_pem"]).encode("utf-8")
+    raise RuntimeError(
+        "C2PA certificate chain not found. Bind one to the agent key first: media keys gen --agent"
+    )
+
+
+def prepare_ssh_agent_signing(
+    sock_path: Path | None = None,
+    c2pa_key_name: str | None = None,
+    wm_key_name: str | None = None,
+    cert_chain_pem: bytes | None = None,
+    domain: str | None = None,
+    tsa_url: str | None = None,
+) -> tuple[c2pa.Signer, str, str]:
+    """Builds the C2PA signer and the watermark secret from the SSH agent.
+
+    Returns `(signer, watermark_secret, mode)` where mode is `single-prompt` when
+    both roles resolve to one Ed25519 key with a derived certificate (exactly one
+    Authorize window per build), else `dual-prompt`.
+
+    Why this lives here and not in `execute_build`: it is the one place that
+    decides how many times the owner is asked to approve a build, and a second
+    implementation would drift from the certificate `keys gen` wrote.
+    """
+    cfg = load_config()
+    sock = sock_path or find_ssh_agent_socket()
+    if not sock:
+        raise RuntimeError(
+            "SSH agent socket not found. Start Bitwarden Desktop with its SSH agent "
+            "enabled, or pass --bw / local keys instead."
+        )
+    keys = ssh_agent_list_keys(sock)
+    if not keys:
+        raise RuntimeError(f"No SSH keys are loaded in the agent at {sock}.")
+
+    c2pa_blob, c2pa_type, c2pa_comment = select_agent_key(
+        keys, c2pa_key_name or cfg.get("ssh_key_name") or "c2pa-signer", "C2PA signing"
+    )
+    wm_name = wm_key_name or cfg.get("watermark_key_name") or c2pa_comment
+    try:
+        wm_blob, _, wm_comment = select_agent_key(keys, wm_name, "watermark")
+    except RuntimeError:
+        # Falling back to the configured C2PA key is safe (same key = same secret);
+        # picking an unrelated key was the bug this replaces.
+        log_info(f"Watermark key '{wm_name}' is not loaded; using the C2PA key '{c2pa_comment}'.")
+        wm_blob, wm_comment = c2pa_blob, c2pa_comment
+
+    chain = _load_agent_cert_chain(cert_chain_pem, cfg)
+    cert_mode = cfg.get("c2pa_cert_mode", "agent-key")
+    same_key = wm_blob == c2pa_blob
+    deterministic = "ed25519" in c2pa_type.lower()
+
+    if cert_mode == "agent-hkdf":
+        if not same_key:
+            raise RuntimeError(
+                f"The C2PA certificate is bound to the derived key of '{c2pa_comment}', "
+                f"but the watermark key resolves to '{wm_comment}'. Set watermark_key_name "
+                f"to '{c2pa_comment}' or re-run: media keys gen --agent"
+            )
+        if not deterministic:
+            raise RuntimeError(
+                f"Key '{c2pa_comment}' is not Ed25519, so the derived certificate cannot be "
+                "reproduced. Re-run: media keys gen --agent with an Ed25519 key."
+            )
+
+        log_info(f"Requesting one signature from '{c2pa_comment}' (covers signing and watermark)...")
+        sig = ssh_agent_sign(sock, c2pa_blob, c2pa_type, watermark_challenge())
+        watermark_secret = hashlib.sha256(sig).hexdigest()
+
+        derived_key = derive_ec_key_from_signature(sig)
+        chain_certs = x509.load_pem_x509_certificates(chain)
+        if not chain_certs:
+            raise RuntimeError("No certificates found in the C2PA chain.")
+        leaf_pub = chain_certs[0].public_key()
+        if (
+            not isinstance(leaf_pub, ec.EllipticCurvePublicKey)
+            or leaf_pub.public_numbers() != derived_key.public_key().public_numbers()
+        ):
+            raise RuntimeError(
+                "The stored C2PA certificate does not match the key derived from the agent. "
+                "Re-issue it with: media keys gen --agent"
+            )
+
+        key_pem = derived_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+        signer_info = c2pa.C2paSignerInfo(
+            alg=c2pa.C2paSigningAlg.ES256,
+            sign_cert=chain,
+            private_key=key_pem,
+            ta_url=get_tsa_url(tsa_url),
+        )
+        log_ok("Signing key derived in RAM; no further authorization needed for this build.")
+        return c2pa.Signer.from_info(signer_info), watermark_secret, "single-prompt"
+
+    watermark_secret = derive_watermark_secret_from_ssh_agent(
+        sock_path=sock, key_name=wm_name, keys=keys
+    )
+    signer = create_c2pa_session_signer_from_ssh_agent(
+        sock_path=sock,
+        key_comment=c2pa_comment,
+        cert_chain_pem=chain,
+        domain=domain or cfg.get("domain", DEFAULT_DOMAIN),
+        tsa_url=tsa_url,
+    )
+    return signer, watermark_secret, "dual-prompt"
+
+
 def _encode_der_length(length: int) -> bytes:
     if length < 128:
         return bytes([length])
@@ -1261,25 +1486,13 @@ def create_c2pa_session_signer_from_ssh_agent(
         log_info("Ensure Bitwarden Desktop is unlocked and contains an SSH key.")
         sys.exit(1)
 
-    target_blob = None
-    target_type = None
-    target_comment = None
-
     cfg = load_config()
     wanted = key_comment or cfg.get("ssh_key_name") or "c2pa-signer"
-    for k_blob, k_type, comm in keys:
-        if wanted.lower() in comm.lower():
-            target_blob, target_type, target_comment = k_blob, k_type, comm
-            break
-
-    if not target_blob:
-        for k_blob, k_type, comm in keys:
-            if "ecdsa" in k_type or "ed25519" in k_type:
-                target_blob, target_type, target_comment = k_blob, k_type, comm
-                break
-
-    if not target_blob:
-        log_err(f"Could not find an ECDSA or Ed25519 key in SSH agent at {sock}.")
+    try:
+        target_blob, target_type, target_comment = select_agent_key(keys, wanted, "C2PA signing")
+    except RuntimeError as e:
+        log_err(str(e))
+        log_info(f"Bind certificates to the right key: {C_BOLD}media keys gen --agent{C_RESET}")
         sys.exit(1)
 
     c_bytes = cert_chain_pem
@@ -1377,6 +1590,7 @@ def create_c2pa_signer_from_ssh_agent(
     sock_path: Path | None = None,
     key_comment: str | None = None,
     cert_chain_pem: bytes | None = None,
+    tsa_url: str | None = None,
 ) -> c2pa.Signer:
     """Creates a c2pa.Signer instance that signs via SSH Agent (Bitwarden Authorize popup)."""
     sock = sock_path or find_ssh_agent_socket()
@@ -1391,25 +1605,13 @@ def create_c2pa_signer_from_ssh_agent(
         log_info("Ensure Bitwarden Desktop is unlocked and contains an SSH key.")
         sys.exit(1)
 
-    target_blob = None
-    target_type = None
-    target_comment = None
-
     cfg = load_config()
     wanted = key_comment or cfg.get("ssh_key_name") or "c2pa-signer"
-    for k_blob, k_type, comm in keys:
-        if wanted.lower() in comm.lower():
-            target_blob, target_type, target_comment = k_blob, k_type, comm
-            break
-
-    if not target_blob:
-        for k_blob, k_type, comm in keys:
-            if "ecdsa" in k_type or "ed25519" in k_type:
-                target_blob, target_type, target_comment = k_blob, k_type, comm
-                break
-
-    if not target_blob:
-        log_err(f"Could not find an ECDSA or Ed25519 key in SSH agent at {sock}.")
+    try:
+        target_blob, target_type, target_comment = select_agent_key(keys, wanted, "C2PA signing")
+    except RuntimeError as e:
+        log_err(str(e))
+        log_info(f"Bind certificates to the right key: {C_BOLD}media keys gen --agent{C_RESET}")
         sys.exit(1)
 
     c_bytes = cert_chain_pem
@@ -1431,75 +1633,63 @@ def create_c2pa_signer_from_ssh_agent(
         log_ok("Signature authorized via Bitwarden SSH Agent.")
         return sig
 
-    return c2pa.Signer.from_callback(_callback, alg, c_bytes.decode("utf-8"))
+    return c2pa.Signer.from_callback(_callback, alg, c_bytes.decode("utf-8"), get_tsa_url(tsa_url))
 
 
 def derive_watermark_secret_from_ssh_agent(
     sock_path: Path | None = None,
     key_name: str | None = None,
-    challenge: bytes = DEFAULT_WATERMARK_CHALLENGE,
-) -> str | None:
-    """Derives a deterministic watermark secret by signing a challenge via SSH agent (Ed25519/ECDSA).
+    challenge: bytes | None = None,
+    keys: list[tuple[bytes, str, str]] | None = None,
+    allow_c2pa_fallback: bool = True,
+) -> str:
+    """Derives the deterministic watermark secret from an agent signature.
 
-    Zero secret bytes on disk or in persistent configuration.
+    Zero secret bytes on disk and zero bytes of the key in this process. Failures
+    raise instead of returning `None`: a locked agent, a rejected prompt or a
+    missing key must stop the build rather than silently yield a different
+    secret that nobody can verify against the signed image.
     """
     sock = sock_path or find_ssh_agent_socket()
     if not sock or not sock.exists():
-        return None
+        raise RuntimeError(
+            "SSH agent socket not found; cannot derive the watermark secret. "
+            "Ensure Bitwarden Desktop is running with its SSH agent enabled."
+        )
 
+    keys = keys if keys is not None else ssh_agent_list_keys(sock)
+    if not keys:
+        raise RuntimeError(f"No SSH keys are loaded in the agent at {sock}.")
+
+    cfg = load_config()
+    target_name = key_name or cfg.get("watermark_key_name")
     try:
-        keys = ssh_agent_list_keys(sock)
-        if not keys:
-            return None
-
-        cfg = load_config()
-        target_name = key_name or cfg.get("watermark_key_name") or "watermark-signer"
-        fallback_name = cfg.get("ssh_key_name") or "c2pa-signer"
-
-        target_blob = None
-        target_type = None
-        target_comment = None
+        target_blob, target_type, target_comment = select_agent_key(keys, target_name, "watermark")
         is_fallback = False
+    except RuntimeError:
+        # Only the key the caller explicitly configured for C2PA is an acceptable
+        # stand-in; an unrelated key in the agent never is.
+        fallback_name = cfg.get("ssh_key_name")
+        if not allow_c2pa_fallback or not fallback_name:
+            raise
+        target_blob, target_type, target_comment = select_agent_key(keys, fallback_name, "C2PA signing")
+        is_fallback = True
 
-        # 1. Match by specified watermark key name / comment
-        for k_blob, k_type, comm in keys:
-            if target_name.lower() in (comm or "").lower():
-                target_blob, target_type, target_comment = k_blob, k_type, comm
-                break
+    if "ecdsa" in target_type.lower():
+        log_warn(
+            f"SSH key '{target_comment}' is ECDSA: signatures are randomised, so the "
+            "watermark secret is not reproducible and verification will fail on another host."
+        )
 
-        # 2. If dedicated key not found and caller didn't explicitly force key_name, fallback to C2PA key
-        if not target_blob and not key_name and fallback_name.lower() != target_name.lower():
-            for k_blob, k_type, comm in keys:
-                if fallback_name.lower() in (comm or "").lower():
-                    target_blob, target_type, target_comment = k_blob, k_type, comm
-                    is_fallback = True
-                    break
+    if is_fallback:
+        log_info(f"Watermark key '{target_name}' not loaded; using configured C2PA key '{target_comment}'.")
+    else:
+        log_info(f"Deriving watermark secret via SSH Agent key '{target_comment}'...")
 
-        # 3. Match by ed25519 or ecdsa as general fallback
-        if not target_blob:
-            for k_blob, k_type, comm in keys:
-                if "ed25519" in k_type.lower() or "ecdsa" in k_type.lower():
-                    target_blob, target_type, target_comment = k_blob, k_type, comm
-                    is_fallback = True
-                    break
-
-        if not target_blob:
-            return None
-
-        if "ecdsa" in target_type.lower():
-            log_warn(f"SSH key '{target_comment}' is ECDSA. Ed25519 is strongly recommended for deterministic watermark derivation across all SSH agents.")
-
-        if is_fallback:
-            log_info(f"Dedicated watermark key '{target_name}' not listed in agent; falling back to '{target_comment}'...")
-        else:
-            log_info(f"Deriving watermark secret via dedicated SSH Agent key '{target_comment}'...")
-        sig = ssh_agent_sign(sock, target_blob, target_type, challenge)
-        derived = hashlib.sha256(sig).hexdigest()
-        log_ok(f"Derived deterministic watermark secret from SSH Agent ({target_comment}: {derived[:12]}...).")
-        return derived
-    except Exception as e:
-        log_warn(f"Failed to derive watermark secret via SSH agent: {e}")
-        return None
+    sig = ssh_agent_sign(sock, target_blob, target_type, challenge or watermark_challenge())
+    derived = hashlib.sha256(sig).hexdigest()
+    log_ok("Deterministic watermark secret derived from the SSH Agent (value never printed).")
+    return derived
 
 
 def keys_gen_ssh_agent(
@@ -1527,35 +1717,31 @@ def keys_gen_ssh_agent(
         log_info("Ensure Bitwarden Desktop is unlocked and contains an SSH key.")
         sys.exit(1)
 
-    target_blob = None
-    target_type = None
-    target_comment = None
-
-    for k_blob, k_type, comm in keys:
-        if key_name.lower() in comm.lower():
-            target_blob, target_type, target_comment = k_blob, k_type, comm
-            break
-
-    if not target_blob:
-        for k_blob, k_type, comm in keys:
-            if "ed25519" in k_type.lower() or "ecdsa" in k_type.lower():
-                target_blob, target_type, target_comment = k_blob, k_type, comm
-                break
-
-    if not target_blob:
-        available_names = [f"'{c}' ({t})" for _, t, c in keys]
-        log_err(f"Could not find an Ed25519 or ECDSA SSH key matching '{key_name}' in SSH agent.")
-        log_info(f"Available keys in agent: {', '.join(available_names) if available_names else 'None'}")
-        log_info("Please ensure an SSH Key item (Ed25519 or ECDSA) is loaded in Bitwarden Desktop.")
-        sys.exit(1)
-
+    target_blob, target_type, target_comment = _require_agent_key(keys, key_name)
     log_ok(f"Found active SSH key: '{target_comment}' ({target_type})")
 
-    try:
-        pub_key = extract_public_key_from_blob(target_blob, target_type)
-    except Exception as e:
-        log_err(f"Failed to parse public key for '{target_comment}': {e}")
-        sys.exit(1)
+    # Why derive rather than bind the SSH key itself: a single Authorize prompt
+    # then feeds both the watermark secret and the C2PA key, so a build asks once.
+    # Ed25519 signs deterministically, which is what makes the derivation stable.
+    cert_mode = "agent-key"
+    pub_key: Any
+    if "ed25519" in target_type.lower():
+        log_info("Ed25519 key detected: deriving the C2PA signing key from one agent signature...")
+        sig = ssh_agent_sign(sock, target_blob, target_type, watermark_challenge())
+        derived_key = derive_ec_key_from_signature(sig)
+        pub_key = derived_key.public_key()
+        cert_mode = "agent-hkdf"
+        log_ok("Single-prompt mode armed: one Authorize covers signing and watermarking.")
+    else:
+        try:
+            pub_key = extract_public_key_from_blob(target_blob, target_type)
+        except Exception as e:
+            log_err(f"Failed to parse public key for '{target_comment}': {e}")
+            sys.exit(1)
+        log_warn(
+            "ECDSA keys cannot be derived deterministically; every build will ask for "
+            "two authorizations. Use an Ed25519 key for single-prompt signing."
+        )
 
     log_info(f"Issuing X.509 C2PA certificates for {domain} (Root CA -> Leaf)...")
     chain_pem, root_key_pem, root_cert_pem = generate_c2pa_certs_for_public_key(pub_key, domain)
@@ -1569,6 +1755,7 @@ def keys_gen_ssh_agent(
     cfg = load_config()
     cfg["signing_mode"] = "ssh-agent"
     cfg["ssh_key_name"] = target_comment
+    cfg["c2pa_cert_mode"] = cert_mode
     cfg["watermark_key_name"] = wm_key_name or cfg.get("watermark_key_name") or "watermark-signer"
     cfg["ssh_agent_sock"] = str(sock)
     cfg.pop("watermark_secret", None)
@@ -1581,17 +1768,21 @@ def keys_gen_ssh_agent(
 
     # Verify deterministic watermark secret derivation
     try:
-        derived_wm = derive_watermark_secret_from_ssh_agent(sock_path=sock, key_name=cfg.get("watermark_key_name"))
-        if derived_wm:
-            log_ok(f"Verified deterministic watermark secret derivation ({derived_wm[:12]}...).")
+        derive_watermark_secret_from_ssh_agent(sock_path=sock, key_name=cfg.get("watermark_key_name"))
+        log_ok("Verified deterministic watermark secret derivation (value never printed).")
     except Exception as e:
         log_warn(f"Watermark secret derivation test warning: {e}")
 
     print(f"\n  {C_BOLD}{C_GREEN}Zero-Knowledge SSH Agent Signing Active!{C_RESET}")
     print(f"  • C2PA signing key:        {C_CYAN}{target_comment}{C_RESET} in Bitwarden Desktop")
     print(f"  • Watermark secret key:    {C_CYAN}{cfg.get('watermark_key_name')}{C_RESET} in Bitwarden Desktop")
+    print(f"  • Certificate mode:        {C_CYAN}{cert_mode}{C_RESET}"
+          f" ({'1 Authorize prompt per build' if cert_mode == 'agent-hkdf' else '2 prompts per build'})")
     print(f"  • Private keys on disk:    {C_GREEN}0 bytes{C_RESET}")
-    print(f"  • Private keys in RAM:     {C_GREEN}0 bytes (Agent callback protocol){C_RESET}")
+    if cert_mode == "agent-hkdf":
+        print(f"  • Private keys in RAM:     {C_GREEN}derived per build from one agent signature{C_RESET}")
+    else:
+        print(f"  • Private keys in RAM:     {C_GREEN}0 bytes (Agent callback protocol){C_RESET}")
     print(f"  • Signature confirmation:  {C_CYAN}Bitwarden Desktop [Authorize] GUI prompt{C_RESET}")
     print(f"  • Watermark secret:        {C_GREEN}0 bytes on disk (Derived on-the-fly via SSH Agent){C_RESET}\n")
     print(f"  {C_BOLD}Bitwarden Vault Recommendation:{C_RESET}")
@@ -1599,9 +1790,9 @@ def keys_gen_ssh_agent(
     print(f"    1. SSH Key item '{target_comment}' (for C2PA signing):")
     print(f"       • Custom text field:   {C_BOLD}cert{C_RESET}     (Paste contents of {DEFAULT_CERT_PATH})")
     print(f"       • Custom hidden field: {C_BOLD}root_key{C_RESET} (Root CA disaster recovery backup below)")
-    print(f"    2. Separate SSH Key item '{cfg.get('watermark_key_name')}' (for DWT-DCT watermark):")
-    print(f"       • Dedicated Ed25519 key in Bitwarden used to derive invisible watermark secret")
-    print(f"       • (If omitted, media automatically falls back to '{target_comment}')\n")
+    print(f"    2. Watermark key '{cfg.get('watermark_key_name')}':")
+    print(f"       • Use the same Ed25519 key as the C2PA key for single-prompt builds")
+    print(f"       • A separate key works too, at the cost of a second Authorize prompt\n")
     print(f"\n{C_YELLOW}--- BEGIN ROOT CA PRIVATE KEY BACKUP ---{C_RESET}")
     print(root_key_pem.decode("utf-8").strip())
     print(f"{C_YELLOW}--- END ROOT CA PRIVATE KEY BACKUP ---{C_RESET}\n")
@@ -2216,6 +2407,7 @@ def process_signing(
             c2pa_signer = create_c2pa_signer_from_ssh_agent(
                 key_comment=k_target,
                 cert_chain_pem=c_target,
+                tsa_url=tsa_url,
             )
         else:
             key_bytes, cert_bytes = load_or_create_credentials(
@@ -2236,12 +2428,21 @@ def process_signing(
     wm_secret = secret
     if not wm_secret and is_agent_mode:
         k_target = agent_wm_key_name or cfg.get("watermark_key_name")
-        wm_secret = derive_watermark_secret_from_ssh_agent(key_name=k_target)
+        try:
+            wm_secret = derive_watermark_secret_from_ssh_agent(key_name=k_target)
+        except RuntimeError as e:
+            log_err(str(e))
+            sys.exit(1)
     if not wm_secret:
         if key_bytes:
             wm_secret = hashlib.sha256(key_bytes).hexdigest()
         else:
-            wm_secret = get_default_secret()
+            try:
+                wm_secret = get_default_secret()
+            except RuntimeError as e:
+                # Fail closed: a missing secret must never become a host-derived one.
+                log_err(str(e))
+                sys.exit(1)
 
     # Stage 1: Embed DWT-DCT Steganographic Watermark
     is_svg = input_path.suffix.lower() == ".svg"
@@ -2253,7 +2454,7 @@ def process_signing(
             with Image.open(input_path) as pil_img:
                 output_path.parent.mkdir(parents=True, exist_ok=True)
                 if is_anim:
-                    log_info(f"Stage 1: Embedding invisible DWT-DCT watermark across animation frames ('{wm_text}')...")
+                    log_info("Stage 1: Embedding invisible DWT-DCT watermark across animation frames...")
                     out_frames = []
                     durations = []
                     disposals = []
@@ -2300,7 +2501,7 @@ def process_signing(
                     out_frames[0].save(output_path, format=save_fmt, **save_kwargs)
                     log_ok(f"Stage 1 complete: Watermark embedded across all {len(out_frames)} animation frames.")
                 else:
-                    log_info(f"Stage 1: Embedding invisible DWT-DCT watermark ('{wm_text}')...")
+                    log_info("Stage 1: Embedding invisible DWT-DCT watermark...")
                     wm_img = embed_dwt_watermark(
                         pil_img,
                         text=wm_text,
@@ -2309,12 +2510,16 @@ def process_signing(
                         repeats=wm_repeats,
                     )
                     save_fmt = pil_img.format or "PNG"
-                    save_kwargs = {}
+                    # Pillow's WebP default is lossy quality=80, which would re-encode
+                    # an already-rendered master a second time at lower quality.
+                    save_kwargs: dict[str, Any] = {}
                     if output_path.suffix.lower() in (".jpg", ".jpeg"):
                         save_fmt = "JPEG"
                         save_kwargs = {"quality": 95}
                         if wm_img.mode in ("RGBA", "LA", "P"):
                             wm_img = wm_img.convert("RGB")
+                    elif save_fmt.upper() == "WEBP":
+                        save_kwargs = {"quality": 95, "method": 6}
                     if output_path.is_file():
                         output_path.unlink()
                     wm_img.save(output_path, format=save_fmt, **save_kwargs)
@@ -2476,7 +2681,10 @@ def inspect_image(
     wm_secret = secret
     if not wm_secret and (use_agent or cfg.get("signing_mode") == "ssh-agent"):
         k_target = agent_wm_key_name or agent_key_name or cfg.get("watermark_key_name")
-        wm_secret = derive_watermark_secret_from_ssh_agent(key_name=k_target)
+        try:
+            wm_secret = derive_watermark_secret_from_ssh_agent(key_name=k_target)
+        except RuntimeError as e:
+            log_warn(f"Could not derive the watermark secret from the SSH agent: {e}")
     if not wm_secret:
         env_creds = load_env_credentials()
         if env_creds:
@@ -2496,7 +2704,13 @@ def inspect_image(
             except Exception:
                 pass
     if not wm_secret:
-        wm_secret = get_default_secret()
+        try:
+            wm_secret = get_default_secret()
+        except RuntimeError as e:
+            # Verification is a read-only report: an unavailable secret downgrades
+            # the watermark check to "unknown" instead of aborting the inspection.
+            log_warn(f"Watermark secret unavailable: {e}")
+            wm_secret = None
     wm_repeats = int(cfg.get("watermark_repeats", 5))
     detected_wm: str | None = None
 
@@ -2764,6 +2978,12 @@ def detect_aspect_ratio_and_targets(
             th = max(16, round(h * step))
             targets.append({"width": tw, "height": th, "label": f"{tw}x{th}"})
         generate_favicon = True
+
+    # A favicon only makes sense for a square master: padding a 16:9 banner into a
+    # 256x256 icon produces a distorted file nobody asked for. Callers that really
+    # want one can set generate_favicon in the manifest explicitly.
+    if ratio_name != "1:1":
+        generate_favicon = False
 
     # Filter out targets larger than master image
     filtered_targets = [t for t in targets if t["width"] <= w * 1.05 and t["height"] <= h * 1.05]
@@ -3556,9 +3776,14 @@ def execute_build(
     no_sign: bool = False,
     no_stamp: bool = False,
     force: bool = False,
+    keep_stale: bool = False,
     tsa_url: str | None = None,
-) -> None:
-    """Executes atomic multi-scale build pipeline for an asset version."""
+) -> bool:
+    """Executes atomic multi-scale build pipeline for an asset version.
+
+    Returns True when a release was produced, False when the build only scaffolded
+    an empty version, so `--publish` never pushes an empty directory.
+    """
     icons_dir = base_dir or get_default_icons_dir()
     resolved_proofs_dir = proofs_dir or get_default_proofs_dir(icons_dir)
     target_dir = icons_dir / name / version
@@ -3675,7 +3900,7 @@ def execute_build(
     if master_path is None:
         log_warn(f"No master image provided or found for '{name}' ({version}).")
         execute_init(name, version, base_dir=icons_dir, proofs_dir=resolved_proofs_dir)
-        return
+        return False
 
     if not master_path.is_file():
         log_err(f"Master file not found: {master_path}")
@@ -3753,6 +3978,12 @@ def execute_build(
     to_gen_dir.mkdir(parents=True, exist_ok=True)
     gen_dir.mkdir(parents=True, exist_ok=True)
     signed_dir.mkdir(parents=True, exist_ok=True)
+
+    # Snapshot before rendering: a file that keeps its mtime was not produced by
+    # this build, which is how a target removed from the manifest is detected.
+    generated_before = {
+        p.name: p.stat().st_mtime_ns for p in gen_dir.iterdir() if p.is_file()
+    }
 
     # 2. Stage 1: Preserve and Anchor Raw Project Canvases (raw/)
     if raw_path and raw_path.parent.resolve() != raw_dest_dir.resolve():
@@ -4022,7 +4253,9 @@ def execute_build(
 
         # Export distribution vector assets
         vector_sources = [s for s in sources if s["is_vector"]]
-        if "svg" in formats or vector_sources:
+        # `and`, not `or`: an SVG kept in to_sign/ for signing must not leak into
+        # generated/ when the manifest deliberately omits "svg" from formats.
+        if "svg" in formats and vector_sources:
             for v_src in vector_sources:
                 if v_src["path"].name == dest_master.name or len(vector_sources) == 1:
                     out_svg = gen_dir / f"{name}.svg"
@@ -4041,6 +4274,30 @@ def execute_build(
         sys.exit(1)
 
     log_ok(f"Generated {generated_count} distribution files in {gen_dir.name}/")
+
+    # Remove outputs this build did not produce. Without this, dropping a size or a
+    # format leaves the old render behind, `media publish` ships it, and the CDN
+    # keeps serving a file the manifest no longer describes.
+    if not keep_stale:
+        # Protect files the pipeline intentionally did not rewrite: a video master
+        # that already lives in generated/ is copied by reference, not by bytes.
+        protected = {f"{name}{s['suffix']}" for s in sources if s.get("is_video")}
+        stale = [
+            p
+            for p in sorted(gen_dir.iterdir())
+            if p.is_file()
+            and p.name not in protected
+            and generated_before.get(p.name) == p.stat().st_mtime_ns
+        ]
+        for p in stale:
+            log_info(f"Removing stale output: {gen_dir.name}/{p.name}")
+            p.unlink()
+            ots = target_proofs_dir / "generated" / f"{p.name}.ots" if target_proofs_dir else None
+            if ots and ots.is_file():
+                ots.unlink()
+            local_ots = p.with_name(f"{p.name}.ots")
+            if local_ots.is_file():
+                local_ots.unlink()
 
     if not no_stamp:
         gen_files = [
@@ -4105,16 +4362,31 @@ def execute_build(
                     continue
                 items_to_sign.append((f, target_dst, f"Additional asset ({f.name})"))
 
-    # 4. Optional showcase scale renders from manifest if configured (legacy compatibility)
+    # 4. Optional showcase scale renders from manifest (signed.sizes).
+    # `targets` was the name this key never had: render_manifest_json has always
+    # written `sizes`, so reading `targets` meant the setting silently did nothing.
     signed_config = manifest.get("signed")
-    if isinstance(signed_config, dict) and signed_config.get("enabled") and signed_config.get("targets"):
-        for st in signed_config["targets"]:
-            lbl = st.get("label", "1024")
+    if isinstance(signed_config, dict) and signed_config.get("enabled"):
+        signed_sizes = signed_config.get("sizes") or []
+        if not signed_sizes and signed_config.get("targets"):
+            log_warn("manifest.signed.targets is deprecated; rename it to signed.sizes.")
+            signed_sizes = signed_config["targets"]
+        for st in signed_sizes:
+            if isinstance(st, int):
+                st = {"width": st, "height": st, "label": str(st)}
+            lbl = st.get("label") or f"{st['width']}x{st['height']}"
             tw = st["width"]
             th = st["height"]
-            target_dst = signed_dir / f"{name}_{lbl}_signed.png"
+            out_fmt = str(st.get("format") or "png").lower()
+            # Only formats this pipeline can actually sign in place; SVG is a text
+            # document and is never produced by a raster resize.
+            if out_fmt not in ("png", "webp", "jpg", "jpeg"):
+                log_warn(f"Unsupported signed size format '{out_fmt}' for {lbl}; using png.")
+                out_fmt = "png"
+            ext = "jpg" if out_fmt in ("jpg", "jpeg") else out_fmt
+            target_dst = signed_dir / f"{name}_{lbl}_signed.{ext}"
             if not any(dst == target_dst for _, dst, _ in items_to_sign):
-                showcase_tmp = target_dir / f".tmp_showcase_{name}_{lbl}.png"
+                showcase_tmp = target_dir / f".tmp_showcase_{name}_{lbl}.{ext}"
                 try:
                     best_src = select_best_source(sources, tw, th, explicit_name=st.get("source"))
                     st_mode = st.get("resize_mode", eff_resize_mode)
@@ -4122,10 +4394,19 @@ def execute_build(
                     showcase_img = render_source_to_canvas(best_src, tw, th, resize_mode=st_mode, pad_color=st_pad)
                     if showcase_tmp.is_file():
                         showcase_tmp.unlink()
-                    showcase_img.save(showcase_tmp, format="PNG")
+                    save_kwargs: dict[str, Any] = {}
+                    if ext == "png":
+                        save_kwargs = {"optimize": True}
+                    elif ext == "webp":
+                        save_kwargs = {"quality": 95, "method": 6}
+                    else:
+                        save_kwargs = {"quality": 95}
+                        if showcase_img.mode in ("RGBA", "LA", "P"):
+                            showcase_img = showcase_img.convert("RGB")
+                    showcase_img.save(showcase_tmp, format=out_fmt.upper() if ext != "jpg" else "JPEG", **save_kwargs)
                     items_to_sign.append((showcase_tmp, target_dst, f"Showcase release {tw}x{th} ({target_dst.name})"))
                 except Exception as e:
-                    log_warn(f"Could not render legacy showcase target {lbl}: {e}")
+                    log_warn(f"Could not render showcase target {lbl}: {e}")
 
     items_to_sign_pending: list[tuple[Path, Path, str, bool]] = []
     for src_file, dst_file, desc in items_to_sign:
@@ -4148,7 +4429,7 @@ def execute_build(
                 continue
         items_to_sign_pending.append((src_file, dst_file, desc, is_tmp))
 
-    # Pre-authorize single C2PA session signer and derive watermark secret once for entire build
+    # Pre-authorize one C2PA signer and derive the watermark secret once for the whole build
     batch_signer: c2pa.Signer | None = None
     batch_wm_secret: str | None = None
 
@@ -4164,59 +4445,57 @@ def execute_build(
 
         is_agent_mode = use_agent or (cfg.get("signing_mode") == "ssh-agent" and not bw_item)
 
-        # 1. Derive watermark permutation secret once for entire build
         if is_agent_mode:
-            k_wm_target = agent_wm_key_name or cfg.get("watermark_key_name")
-            batch_wm_secret = derive_watermark_secret_from_ssh_agent(key_name=k_wm_target)
-        elif bw_item or cfg.get("bitwarden_item"):
-            target_bw = bw_item or cfg.get("bitwarden_item")
+            # One call resolves both secrets and tells us how many prompts the
+            # owner will see; any failure stops the build instead of quietly
+            # signing with a different key (which produced unverifiable assets).
             try:
-                k_bytes, _ = fetch_bitwarden_credentials(target_bw)
-                batch_wm_secret = hashlib.sha256(k_bytes).hexdigest()
-            except Exception:
-                pass
-        elif DEFAULT_KEY_PATH.is_file():
-            batch_wm_secret = hashlib.sha256(DEFAULT_KEY_PATH.read_bytes()).hexdigest()
-
-        # 2. Authorize single C2PA session signer for entire build
-        if is_agent_mode:
-            k_target = agent_key_name or cfg.get("ssh_key_name") or "c2pa-signer"
-            log_info(f"Initializing single C2PA session signer via SSH Agent for {len(items_to_sign_pending)} asset(s)...")
-            try:
-                batch_signer = create_c2pa_session_signer_from_ssh_agent(
-                    key_comment=k_target,
+                batch_signer, batch_wm_secret, agent_mode = prepare_ssh_agent_signing(
+                    c2pa_key_name=agent_key_name,
+                    wm_key_name=agent_wm_key_name,
                     domain=manifest_domain or cfg.get("domain", DEFAULT_DOMAIN),
                     tsa_url=tsa_url,
                 )
-                log_ok(f"Session signer active: single SSH authorization covers all {len(items_to_sign_pending)} release(s).")
             except Exception as e:
-                log_warn(f"Failed to create session signer via SSH Agent: {e}. Falling back to per-file signing.")
+                log_err(f"SSH agent signing is unavailable: {e}")
+                log_err("Refusing to sign with a fallback key. Fix the agent or pass --bw / local keys.")
+                sys.exit(1)
+            log_ok(
+                f"{agent_mode} signing active: one key covers all "
+                f"{len(items_to_sign_pending)} release(s)."
+            )
         elif bw_item or cfg.get("bitwarden_item"):
             target_bw = bw_item or cfg.get("bitwarden_item")
             try:
                 k_bytes, c_bytes = fetch_bitwarden_credentials(target_bw)
-                signer_info = c2pa.C2paSignerInfo(
-                    alg=c2pa.C2paSigningAlg.ES256,
-                    sign_cert=c_bytes,
-                    private_key=k_bytes,
-                    ta_url=get_tsa_url(tsa_url),
-                )
-                batch_signer = c2pa.Signer.from_info(signer_info)
             except Exception as e:
-                log_warn(f"Failed to load Bitwarden credentials: {e}")
+                log_err(f"Failed to load Bitwarden credentials: {e}")
+                sys.exit(1)
+            batch_wm_secret = hashlib.sha256(k_bytes).hexdigest()
+            signer_info = c2pa.C2paSignerInfo(
+                alg=c2pa.C2paSigningAlg.ES256,
+                sign_cert=c_bytes,
+                private_key=k_bytes,
+                ta_url=get_tsa_url(tsa_url),
+            )
+            batch_signer = c2pa.Signer.from_info(signer_info)
         elif DEFAULT_KEY_PATH.is_file() and DEFAULT_CERT_PATH.is_file():
-            try:
-                k_bytes = DEFAULT_KEY_PATH.read_bytes()
-                c_bytes = DEFAULT_CERT_PATH.read_bytes()
-                signer_info = c2pa.C2paSignerInfo(
-                    alg=c2pa.C2paSigningAlg.ES256,
-                    sign_cert=c_bytes,
-                    private_key=k_bytes,
-                    ta_url=get_tsa_url(tsa_url),
-                )
-                batch_signer = c2pa.Signer.from_info(signer_info)
-            except Exception as e:
-                log_warn(f"Failed to load local signing credentials: {e}")
+            # Local key material is already on disk, so there is no second secret
+            # source to lose: the watermark secret is derived from the same key.
+            k_bytes = DEFAULT_KEY_PATH.read_bytes()
+            c_bytes = DEFAULT_CERT_PATH.read_bytes()
+            batch_wm_secret = hashlib.sha256(k_bytes).hexdigest()
+            signer_info = c2pa.C2paSignerInfo(
+                alg=c2pa.C2paSigningAlg.ES256,
+                sign_cert=c_bytes,
+                private_key=k_bytes,
+                ta_url=get_tsa_url(tsa_url),
+            )
+            batch_signer = c2pa.Signer.from_info(signer_info)
+        else:
+            log_err("No signing credentials found (SSH agent, Bitwarden item, or local keys).")
+            log_err("Refusing to write an unverifiable release. Run --no-sign to skip signing explicitly.")
+            sys.exit(1)
 
     for src_file, dst_file, desc, is_tmp in items_to_sign_pending:
         if not no_sign:
@@ -4333,6 +4612,217 @@ def execute_build(
     if target_proofs_dir:
         print(f"  {C_BOLD}Proofs:{C_RESET}     {target_proofs_dir}")
     print(f"  {C_BOLD}Active:{C_RESET}     {latest_symlink}\n")
+    return True
+
+
+# ------------------------------------------------------------------------------
+# CDN publication (local filesystem)
+# ------------------------------------------------------------------------------
+def validate_cdn_token(value: str, kind: str) -> str:
+    """Validates a CDN asset name or version against the delivery contract.
+
+    Why this is strict: the server derives `<asset>/latest -> <version>` from a
+    plain-text pointer, so a name with `/`, a leading `.` or the reserved word
+    `latest` becomes an unreadable pointer and a broken public URL rather than a
+    bad-looking one.
+    """
+    candidate = value or ""
+    if candidate != candidate.strip():
+        raise ValueError(f"{kind} '{candidate}' has leading or trailing whitespace")
+    if not candidate:
+        raise ValueError(f"{kind} must not be empty")
+    if candidate == "latest":
+        raise ValueError(f"{kind} 'latest' is reserved for the pointer file")
+    if not CDN_TOKEN_RE.match(candidate):
+        raise ValueError(
+            f"{kind} '{candidate}' is not URL-safe: use letters, digits, '.', '_' or '-', "
+            "starting with a letter or digit"
+        )
+    return candidate
+
+
+def render_public_manifest_json(src_path: Path) -> str:
+    """Serialises the authoring manifest as strict JSON without private fields.
+
+    `watermark` is a signing secret: it is dropped here, before any byte reaches a
+    world-readable directory. The root must be an object, because a manifest that
+    parses as something else cannot be redacted safely.
+    """
+    text = strip_json_comments(src_path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"{src_path} is not valid JSON after removing comments: {e}") from e
+    if not isinstance(data, dict):
+        raise ValueError(f"{src_path} must contain a JSON object at the top level")
+    data.pop("watermark", None)
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+def _ensure_directory(path: Path, dry_run: bool) -> None:
+    if dry_run:
+        return
+    path.mkdir(parents=True, exist_ok=True)
+
+
+def _atomic_copy_file(src: Path, dst: Path, mode: int = 0o644, dry_run: bool = False) -> None:
+    """Copies `src` over `dst` through a sibling temp file.
+
+    Data files are written `0444` by the build, so a plain copy onto an existing
+    release fails; the temp file plus `os.replace` makes a re-publish into the
+    same version work and never exposes a half-written asset.
+    """
+    if dry_run:
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.tmp")
+    try:
+        shutil.copyfile(src, tmp)
+        os.chmod(tmp, mode)
+        os.replace(tmp, dst)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def _atomic_write_text(dst: Path, content: str, mode: int = 0o644, dry_run: bool = False) -> None:
+    if dry_run:
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.tmp")
+    try:
+        tmp.write_text(content, encoding="utf-8")
+        os.chmod(tmp, mode)
+        os.replace(tmp, dst)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def _publishable_files(source_dir: Path, prefix: str = "") -> list[tuple[Path, str]]:
+    """Returns `(source, relative destination)` pairs for a render directory.
+
+    Why the filter: `raw/` and `to_sign/` hold sources, `.ots` proofs stay in the
+    proof archive, and dotfiles are tooling state (`signed/.backup/`). None of it
+    may become world-readable just because it sits next to a render.
+    """
+    files: list[tuple[Path, str]] = []
+    if not source_dir.is_dir():
+        return files
+    for path in sorted(source_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(source_dir)
+        if any(part.startswith(".") for part in rel.parts):
+            continue
+        if path.name.endswith(".ots"):
+            continue
+        files.append((path, f"{prefix}{rel.as_posix()}"))
+    return files
+
+
+def execute_publish(
+    name: str,
+    version: str,
+    cdn_dir: Path,
+    base_dir: Path | None = None,
+    cdn_url: str | None = None,
+    update_latest: bool = True,
+    delete_extra: bool = False,
+    dry_run: bool = False,
+) -> int:
+    """Projects one built version into a local CDN directory.
+
+    Layout matches the delivery contract: `generated/` flat at
+    `<cdn>/<asset>/<version>/`, `signed/` at `<version>/signed/`, a strict
+    `manifest.json`, and a plain-text `<asset>/latest` pointer written last so a
+    running mirror never sees the pointer before the files it names.
+    """
+    try:
+        name = validate_cdn_token(name, "asset name")
+        version = validate_cdn_token(version, "version")
+    except ValueError as e:
+        log_err(str(e))
+        return 2
+
+    icons_dir = base_dir or get_default_icons_dir()
+    version_dir = icons_dir / name / version
+    if not version_dir.is_dir():
+        log_err(f"Nothing to publish: {version_dir} does not exist")
+        return 1
+
+    gen_dir = version_dir / "generated"
+    signed_dir = version_dir / "signed"
+    if not gen_dir.is_dir() and not signed_dir.is_dir():
+        log_err(f"Nothing to publish: {version_dir} has neither generated/ nor signed/")
+        return 1
+
+    manifest_src = version_dir / "manifest.json"
+    manifest_text: str | None = None
+    if manifest_src.is_file():
+        try:
+            manifest_text = render_public_manifest_json(manifest_src)
+        except ValueError as e:
+            # Refuse before writing anything: a half-published version with a
+            # broken manifest is worse than no publish at all.
+            log_err(str(e))
+            return 1
+
+    plan: list[tuple[Path, str, str]] = []
+    for src, rel in _publishable_files(gen_dir):
+        plan.append((src, rel, "copy"))
+    for src, rel in _publishable_files(signed_dir, prefix="signed/"):
+        plan.append((src, rel, "copy"))
+    if not plan and manifest_text is None:
+        log_err(f"Nothing to publish: {gen_dir} and {signed_dir} contain no releasable files")
+        return 1
+
+    asset_root = cdn_dir / name
+    dest_version = asset_root / version
+    log_head(f"Publishing {name} {version} to {cdn_dir}")
+    if dry_run:
+        log_info("Dry run: no files will be written")
+
+    for src, rel, _ in plan:
+        dst = dest_version / rel
+        if dry_run:
+            print(f"  {C_BOLD}plan{C_RESET} {dst}")
+        _atomic_copy_file(src, dst, dry_run=dry_run)
+    if manifest_text is not None:
+        if dry_run:
+            print(f"  {C_BOLD}plan{C_RESET} {dest_version / 'manifest.json'} (watermark removed)")
+        _atomic_write_text(dest_version / "manifest.json", manifest_text, dry_run=dry_run)
+
+    written = len(plan) + (1 if manifest_text is not None else 0)
+    log_ok(f"Published {written} file(s) to {dest_version}")
+
+    if delete_extra and dest_version.is_dir() and not dry_run:
+        expected = {rel for _, rel, _ in plan}
+        if manifest_text is not None:
+            expected.add("manifest.json")
+        for path in sorted(dest_version.rglob("*")):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(dest_version).as_posix()
+            if rel not in expected:
+                log_info(f"Removing file not in this build: {rel}")
+                path.unlink()
+        for path in sorted(dest_version.rglob("*"), reverse=True):
+            if path.is_dir() and not any(path.iterdir()):
+                path.rmdir()
+
+    if update_latest:
+        # Written last, and only after every file above succeeded: the mirror reads
+        # this pointer to decide which version the stable URL serves.
+        _atomic_write_text(asset_root / "latest", f"{version}\n", dry_run=dry_run)
+        log_ok(f"Pointer updated: {asset_root / 'latest'} -> {version}")
+
+    base_url = (cdn_url or os.environ.get(CDN_ENV_URL) or "").rstrip("/")
+    if base_url:
+        print(f"  {C_BOLD}URL:{C_RESET}  {base_url}/{name}/{version}/")
+        if update_latest:
+            print(f"  {C_BOLD}Live:{C_RESET} {base_url}/{name}/latest/")
+    return 0
 
 
 def execute_list(base_dir: Path, proofs_base: Path | None = None) -> None:
@@ -4861,6 +5351,8 @@ Asset Pipeline Examples:
   media build duck v2 --bw                       # Build using Bitwarden in-memory CLI keys
   media audit duck v1                            # Verify asset integrity against Bitcoin
   media audit                                    # Full integrity audit of entire library
+  media publish duck v1 --cdn /srv/cdn-mirror    # Project a build into a local CDN tree
+  media build duck v2 --agent --publish --cdn /srv/cdn-mirror
   media migrate                                  # Migrate legacy folders to 1:1 mirror layout
   media list                                     # List managed assets and active versions
   media upgrade duck v1                          # Upgrade OTS proofs for an asset
@@ -4918,7 +5410,26 @@ Automation & Keys Examples:
     p_build.add_argument("--no-sign", action="store_true", help="Skip C2PA & watermark signing (produce unsigned releases)")
     p_build.add_argument("--no-stamp", action="store_true", help="Skip OpenTimestamps Bitcoin anchoring")
     p_build.add_argument("--force", action="store_true", help="Bypass audit mismatch and re-stamp files")
+    p_build.add_argument("--keep-stale", action="store_true", help="Keep generated/ files that this build no longer produces")
     p_build.add_argument("--tsa", type=str, default=None, help="RFC 3161 Timestamp Authority URL (override default or c2pa.json)")
+
+    # Publication flags are shared by `build --publish` and `publish`
+    def _add_publish_flags(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--cdn", type=Path, default=None, help=f"Local CDN directory (default: ${CDN_ENV_DIR})")
+        parser.add_argument("--cdn-url", type=str, default=None, help=f"Base URL printed with the result (default: ${CDN_ENV_URL})")
+        parser.add_argument("--no-latest", action="store_true", help="Upload the version without switching the 'latest' pointer")
+        parser.add_argument("--delete", action="store_true", help="Delete files in the target version that this build no longer produces")
+        parser.add_argument("--dry-run", action="store_true", help="Print planned operations without writing")
+
+    p_build.add_argument("--publish", action="store_true", help="Publish the built version to the local CDN directory after a successful build")
+    _add_publish_flags(p_build)
+
+    # Command: publish
+    p_pub = subparsers.add_parser("publish", help="Publish a built version into a local CDN directory")
+    p_pub.add_argument("name", type=str, help="Asset identifier slug (e.g. duck, logo)")
+    p_pub.add_argument("version", type=str, help="Version tag (e.g. v1, v2)")
+    p_pub.add_argument("-d", "--dir", type=Path, help="Base icons library directory")
+    _add_publish_flags(p_pub)
 
     # Command: audit
     p_audit = subparsers.add_parser("audit", help="Run full non-blocking integrity audit across asset tree")
@@ -5003,7 +5514,7 @@ Automation & Keys Examples:
     p_k_gen = sub_keys.add_parser("gen", help="Generate or regenerate C2PA signing credentials")
     p_k_gen.add_argument("-d", "--domain", type=str, default=DEFAULT_DOMAIN, help="Domain for certificates")
     p_k_gen.add_argument("--out-dir", type=Path, default=DEFAULT_KEY_DIR, help="Destination directory for keys")
-    p_k_gen.add_argument("--agent", "--ssh-agent", dest="agent", action="store_true", help="Bind C2PA certificates to SSH Agent key (Bitwarden, zero keys on disk/RAM)")
+    p_k_gen.add_argument("--agent", "--ssh-agent", dest="agent", action="store_true", help="Bind C2PA certificates to an SSH Agent key (Bitwarden); an Ed25519 key enables one-prompt builds")
     p_k_gen.add_argument("--key-name", "--c2pa-key", dest="key_name", type=str, default="c2pa-signer", help="SSH key comment / identifier in agent for C2PA (default: 'c2pa-signer')")
     p_k_gen.add_argument("--wm-key", "--wm-key-name", "--watermark-key", dest="wm_key_name", type=str, default="watermark-signer", help="SSH key comment / identifier in agent for watermark (default: 'watermark-signer')")
     p_k_gen.add_argument("--bw", "--bw-item", dest="bw_item", nargs="?", const=DEFAULT_BW_ITEM, type=str, help="Store credentials directly in Bitwarden vault (0 disk files)")
@@ -5026,7 +5537,10 @@ Automation & Keys Examples:
 
     # Shortcut handling: if first arg is an existing file, default to 'verify'
     args_list = sys.argv[1:]
-    all_cmds = ("init", "build", "audit", "list", "migrate", "upgrade", "sign", "verify", "stamp", "timer", "keys", "-h", "--help")
+    all_cmds = (
+        "init", "build", "publish", "audit", "list", "migrate", "upgrade",
+        "sign", "verify", "stamp", "timer", "keys", "-h", "--help",
+    )
     if args_list and args_list[0] not in all_cmds:
         if any(arg == "--verify" for arg in args_list):
             args_list.remove("--verify")
@@ -5051,7 +5565,12 @@ Automation & Keys Examples:
 
     # Dispatch: build
     elif args.command == "build":
-        execute_build(
+        publish = getattr(args, "publish", False)
+        cdn_dir = args.cdn or (Path(os.environ[CDN_ENV_DIR]) if os.environ.get(CDN_ENV_DIR) else None)
+        if publish and cdn_dir is None:
+            log_err(f"--publish needs a destination: pass --cdn <dir> or set ${CDN_ENV_DIR}")
+            sys.exit(2)
+        built = execute_build(
             name=args.name,
             version=args.version,
             master_path=args.master,
@@ -5068,7 +5587,40 @@ Automation & Keys Examples:
             no_sign=args.no_sign,
             no_stamp=args.no_stamp,
             force=args.force,
+            keep_stale=getattr(args, "keep_stale", False),
             tsa_url=getattr(args, "tsa", None),
+        )
+        if publish and built:
+            sys.exit(
+                execute_publish(
+                    name=args.name,
+                    version=args.version,
+                    cdn_dir=cdn_dir,
+                    base_dir=base_dir,
+                    cdn_url=args.cdn_url,
+                    update_latest=not args.no_latest,
+                    delete_extra=args.delete,
+                    dry_run=args.dry_run,
+                )
+            )
+
+    # Dispatch: publish
+    elif args.command == "publish":
+        cdn_dir = args.cdn or (Path(os.environ[CDN_ENV_DIR]) if os.environ.get(CDN_ENV_DIR) else None)
+        if cdn_dir is None:
+            log_err(f"Missing destination: pass --cdn <dir> or set ${CDN_ENV_DIR}")
+            sys.exit(2)
+        sys.exit(
+            execute_publish(
+                name=args.name,
+                version=args.version,
+                cdn_dir=cdn_dir,
+                base_dir=base_dir,
+                cdn_url=args.cdn_url,
+                update_latest=not args.no_latest,
+                delete_extra=args.delete,
+                dry_run=args.dry_run,
+            )
         )
 
     # Dispatch: audit

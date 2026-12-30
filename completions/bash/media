@@ -3,7 +3,7 @@ _media_completions() {
     local cur prev commands cmd icons_dir
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="init build audit list upgrade sign verify stamp timer keys -h --help"
+    commands="init build publish audit list migrate upgrade sign verify stamp timer keys -h --help"
 
     for cand in "${SEAFILE_ICONS}" "$HOME/Seafile/Icons" "${SEADRIVE_ICONS}" "$HOME/SeaDrive/My Libraries/Icons"; do
         if [ -n "$cand" ] && [ -d "$cand" ]; then
@@ -25,7 +25,7 @@ _media_completions() {
             COMPREPLY=( $(compgen -f -X "!*.@(png|jpg|jpeg|webp|avif|svg|gif|mp4|mov|webm|m4v|avi|mkv|xcf|psd|kra|ai|blend|tiff)" -- "$cur") )
             return 0
             ;;
-        -d|--dir|-p|--proofs-dir|--out-dir)
+        -d|--dir|-p|--proofs-dir|--out-dir|--cdn)
             COMPREPLY=( $(compgen -d -- "$cur") )
             return 0
             ;;
@@ -49,7 +49,18 @@ _media_completions() {
             return 0
             ;;
         build)
-            local opts="-m --master -r --raw -d --dir -p --proofs-dir --sizes --resize-mode --pad-color --agent --ssh-agent --key-name --bw --bw-item --no-sign --no-stamp --force -h --help"
+            local opts="-m --master -r --raw -d --dir -p --proofs-dir --sizes --resize-mode --pad-color --agent --ssh-agent --key-name --wm-key --wm-key-name --bw --bw-item --no-sign --no-stamp --force --keep-stale --tsa --publish --cdn --cdn-url --no-latest --delete --dry-run -h --help"
+            if [ -d "$icons_dir" ]; then
+                local assets
+                assets="$(find "$icons_dir" -maxdepth 1 -mindepth 1 -type d ! -name ".*" -exec basename {} \; 2>/dev/null)"
+                COMPREPLY=( $(compgen -W "$opts $assets" -- "$cur") )
+            else
+                COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
+            fi
+            return 0
+            ;;
+        publish)
+            local opts="-d --dir --cdn --cdn-url --no-latest --delete --dry-run -h --help"
             if [ -d "$icons_dir" ]; then
                 local assets
                 assets="$(find "$icons_dir" -maxdepth 1 -mindepth 1 -type d ! -name ".*" -exec basename {} \; 2>/dev/null)"
@@ -68,6 +79,11 @@ _media_completions() {
             else
                 COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
             fi
+            return 0
+            ;;
+        migrate)
+            local opts="-d --dir -p --proofs-dir -h --help"
+            COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
             return 0
             ;;
         upgrade)

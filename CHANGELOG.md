@@ -10,11 +10,44 @@ is a release without a description.
 ## [Unreleased]
 
 ### Changed
+- **`media publish` projects a build into a local CDN directory**, and
+  `media build --publish` chains it after a successful build. `generated/` is
+  copied flat into `<asset>/<version>/`, `signed/` into `<version>/signed/`, the
+  manifest is written as strict JSON with the `watermark` object removed, and the
+  plain-text `latest` pointer is written last. Sources, proofs and dotfiles are
+  never published. Destination comes from `--cdn` / `$MEDIA_CDN`; no path is
+  compiled in.
+- **SSH-agent signing asks once, not twice.** With an Ed25519 key bound by
+  `media keys gen --agent`, the C2PA signing key is derived in RAM (HKDF over one
+  agent signature) and the same signature yields the watermark secret, so a build
+  shows a single Bitwarden `[Authorize]` window. Distinct keys still cost two.
+- **Signing fails closed.** A locked or refusing agent, a missing key, an
+  unresolvable Bitwarden item and a missing watermark secret are hard errors; the
+  host-derived `sha256(nodename-login-NADAMU)` fallback is gone, so an
+  unverifiable release can no longer be produced silently.
+- **`manifest.signed.sizes` is honoured.** It was written by the manifest
+  generator but read as `signed.targets`, so configured signed sizes never
+  rendered; `targets` is still accepted with a deprecation warning.
+- **Rebuilds drop stale outputs.** Files in `generated/` that the current
+  manifest no longer produces are removed (`--keep-stale` keeps them).
+- **Signed WebP keeps its quality.** Re-encoding after watermarking no longer
+  falls back to Pillow's lossy `quality=80` default.
+- **No favicon for non-square masters**, and an SVG in `to_sign/` no longer leaks
+  into `generated/` when the manifest omits `svg` from `formats`.
+- **The watermark value is no longer printed** in build logs, and the derived
+  secret prefix is gone from `keys gen --agent` output.
 
-- `packaging/aur/scripts` now names `v1.2.2` with the archive's real `sha256`,
-  the first tag the recipe can actually build from. CI builds that tree on every
-  change instead of only validating its metadata, so a recipe naming an
-  unsatisfiable tag fails before publication rather than after it.
+### Fixed
+- **Agent-bound certificates can sign again.** `media keys gen --agent` wrote a
+  leaf certificate marked as a CA (`ca=True`, `key_cert_sign=True`), which libc2pa
+  rejects with "the certificate is invalid"; the leaf is now an end-entity
+  certificate. Anyone who bound keys with `--agent` before this change must re-run
+  `media keys gen --agent`.
+
+### Added
+- `tests/test_media.py`: publication contract (layout, exclusions, `latest`
+  semantics, `--delete`, `--dry-run`, redaction, re-publish over `0444`) and
+  agent-backed signing (single prompt, exact key selection, fail-closed paths).
 
 ## [v1.2.2] - 2026-12-30
 
