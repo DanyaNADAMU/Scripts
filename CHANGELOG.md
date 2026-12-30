@@ -9,6 +9,14 @@ is a release without a description.
 
 ## [Unreleased]
 
+### Fixed
+
+- `.allowed_signers` listed two keys, neither of which signs commits in this
+  repository: `git verify-commit` and `git tag -v` failed for every commit on
+  `main`, so the "signed and verifiable" claim in `SECURITY.md` could not be
+  checked and the release gate could not pass. The agent signing key is now
+  listed.
+
 ## [v1.2.0] - 2026-12-30
 
 ### Added
