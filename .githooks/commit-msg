@@ -1,0 +1,15 @@
+#!/bin/sh
+# Every commit must cite the one task its worktree is bound to.
+#
+# Fail closed: a hook that silently passes because the tracker is missing is
+# worse than a loud failure, because it turns the rule into a suggestion.
+set -e
+
+tracker_bin=${TRACKER_BIN:-/Projects/Tracker/bin/tracker}
+if [ ! -x "$tracker_bin" ]; then
+    echo "commit-msg: $tracker_bin is missing or not executable" >&2
+    echo "  the tracker lives in the Tracker checkout; set TRACKER_BIN to override" >&2
+    exit 1
+fi
+
+exec "$tracker_bin" gate --message-file "$1"

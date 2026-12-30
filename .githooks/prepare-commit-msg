@@ -1,0 +1,30 @@
+#!/bin/sh
+# Fill in the task trailer from the worktree binding.
+#
+# A worktree is bound to exactly one task (see `tracker` and `wt`), so the
+# author does not retype the ID; the trailer is a fact, not a permission. The
+# gate still verifies it afterwards — this hook only writes what is already true.
+set -e
+
+message_file="$1"
+[ -s "$message_file" ] || exit 0
+
+# Commits written by git-ots carry `OpenTimestamps-Generated: true`. They are
+# bookkeeping for proofs, not work on a task, so a task trailer would attach a
+# proof to a commitment it does not belong to (ADR-0007). `tracker gate` exempts
+# them on the same condition.
+if grep -q '^OpenTimestamps-Generated: true$' "$message_file"; then
+    exit 0
+fi
+
+git_dir=$(git rev-parse --absolute-git-dir 2>/dev/null) || exit 0
+binding="$git_dir/tracker-task"
+[ -f "$binding" ] || exit 0
+
+task_id=$(tr -d '[:space:]' < "$binding")
+[ -n "$task_id" ] || exit 0
+
+# Already claimed (cherry-pick, revert, or the author was explicit).
+grep -qE '^Refs:' "$message_file" && exit 0
+
+printf '\nRefs: %s\n' "$task_id" >> "$message_file"
