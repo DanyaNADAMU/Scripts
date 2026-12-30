@@ -8,7 +8,7 @@
 # ==============================================================================
 set -euo pipefail
 
-VERSION="1.1.0"
+VERSION="1.2.0"
 GITHUB_RAW="https://raw.githubusercontent.com/DanyaNADAMU/Scripts/main"
 GITHUB_RAW_RESOLVED=""
 COMMIT_SHA=""

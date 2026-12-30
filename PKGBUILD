@@ -31,9 +31,20 @@ pkgver() {
     [ ! -d "$target_dir" ] && target_dir="${startdir:-.}"
     cd "$target_dir"
     local ver
-    ver="$(git describe --long --tags --match 'v*' 2>/dev/null | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g' || true)"
+    # An exact tag is just '1.2.0'. Without collapsing describe's '-0-g<sha>'
+    # the version shifts on every commit after the tag, so .SRCINFO (which is
+    # committed before the tag exists) could never match.
+    ver="$(git describe --long --tags --match 'v*' 2>/dev/null || true)"
+    ver="${ver#v}"
+    if [ -n "$ver" ]; then
+        ver="$(printf '%s' "$ver" | awk -F- '{
+            if (NF >= 3 && $(NF-1) == "0") print $1;
+            else if (NF >= 3) print $1 ".r" $(NF-1) ".g" substr($NF, 2);
+            else print $1;
+        }')"
+    fi
     if [ -z "$ver" ]; then
-        ver="$(printf "1.1.0.r%s.g%s" "$(git rev-list --count HEAD 2>/dev/null || echo "0")" "$(git rev-parse --short=7 HEAD 2>/dev/null || echo "0000000")")"
+        ver="$(printf "1.2.0.r%s.g%s" "$(git rev-list --count HEAD 2>/dev/null || echo "0")" "$(git rev-parse --short=7 HEAD 2>/dev/null || echo "0000000")")"
     fi
     printf "%s" "$ver"
 }
