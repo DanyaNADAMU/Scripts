@@ -11,6 +11,13 @@ is a release without a description.
 
 ### Fixed
 
+- `scripts doctor` reports `/usr/bin` as the install path when the package owns
+  the files. It printed `/usr/local/bin`, a directory this manager writes to and
+  which the package never uses, so the reported path and the reported channel
+  contradicted each other.
+
+### Fixed
+
 - `scripts update` no longer writes a second copy of a package-provided binary
   into a directory that precedes `/usr/bin` in `PATH`. With the packaged install
   it put unmanaged copies in `/usr/local/bin` that shadowed the package: pacman

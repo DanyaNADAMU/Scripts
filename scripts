@@ -2570,6 +2570,9 @@ cmd_doctor() {
     local channel="not installed"
     if [ -n "$pkg_owner" ]; then
         channel="package-managed (/usr/bin/scripts, owned by $pkg_owner)"
+        # The manager writes nothing in this mode, so the meaningful directory is
+        # the one that actually holds the files, not the one a sync would target.
+        BIN_DIR="/usr/bin"
     elif [ -f "/usr/local/bin/scripts" ]; then
         channel="system (/usr/local/bin/scripts)"
     elif [ -f "$HOME/.local/bin/scripts" ]; then
