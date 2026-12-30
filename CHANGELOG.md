@@ -9,6 +9,18 @@ is a release without a description.
 
 ## [Unreleased]
 
+### Fixed
+
+- `scripts update` no longer writes a second copy of a package-provided binary
+  into a directory that precedes `/usr/bin` in `PATH`. With the packaged install
+  it put unmanaged copies in `/usr/local/bin` that shadowed the package: pacman
+  kept reporting a healthy install while every command executed the copy, and
+  the `sshfs` shim replaced the distribution binary of the same name. A system
+  sync now refuses when `/usr/bin/scripts` belongs to `pacman`, utilities
+  provided by another package are skipped by name, existing shadowing copies are
+  listed with the `rm` that removes them, and `scripts doctor` reports which
+  channel is actually installed.
+
 ### Changed
 - **`media publish` projects a build into a local CDN directory**, and
   `media build --publish` chains it after a successful build. `generated/` is
