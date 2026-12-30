@@ -179,6 +179,12 @@ Rules that are not obvious from the layout:
   (including `signed/.backup/`) are never copied.
 - `latest` is a **text file**, not a symlink, and is written **last** — after every
   file it names — so a mirror never switches to a half-uploaded version.
+- **A version is write-once.** Publishing into a `<version>` that already has
+  files is refused: the CDN serves `/<name>/<version>/**` as `immutable` for a
+  year, so a rewrite is invisible to every client that already cached it. A fix
+  is a new version (`v3`), and `--republish` exists only for the deliberate
+  exception (a version that never left the build host). `--delete` removes files
+  from a published version and therefore requires `--republish` as well.
 - Files are written `0644` through a temporary file, so re-publishing over a
   `0444` release works and no reader ever sees a partial asset.
 - Asset names and versions must be URL-safe (`[A-Za-z0-9][A-Za-z0-9._-]*`); the

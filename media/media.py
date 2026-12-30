@@ -4751,6 +4751,7 @@ def execute_publish(
     update_latest: bool = True,
     delete_extra: bool = False,
     dry_run: bool = False,
+    republish: bool = False,
 ) -> int:
     """Projects one built version into a local CDN directory.
 
@@ -4758,6 +4759,13 @@ def execute_publish(
     `<cdn>/<asset>/<version>/`, `signed/` at `<version>/signed/`, a strict
     `manifest.json`, and a plain-text `<asset>/latest` pointer written last so a
     running mirror never sees the pointer before the files it names.
+
+    Versions are write-once. The CDN serves `/<asset>/<version>/**` with
+    `Cache-Control: immutable` for a year, which is only truthful while the bytes
+    never change: a corrected asset is a new version (`v3`), not a rewrite of
+    `v2`. Publishing into a version that already has files is therefore refused
+    unless the caller passes `republish=True`, and `delete_extra` (which removes
+    files from a published version) requires it as well.
     """
     try:
         name = validate_cdn_token(name, "asset name")
@@ -4800,6 +4808,23 @@ def execute_publish(
 
     asset_root = cdn_dir / name
     dest_version = asset_root / version
+
+    # Refuse before a single byte is written. A partial overwrite is the worst
+    # outcome: the version is already immutable for clients, and a half-written
+    # one serves a mix of two builds under one URL.
+    if delete_extra and not republish:
+        log_err("--delete removes files from a published version; it requires --republish")
+        return 2
+    if not republish and dest_version.is_dir():
+        published = next((p for p in dest_version.rglob("*") if p.is_file()), None)
+        if published is not None:
+            log_err(
+                f"{dest_version} is already published; versions are write-once "
+                "(the CDN serves them as immutable). Bump the version, or pass "
+                "--republish to overwrite this one deliberately."
+            )
+            return 2
+
     log_head(f"Publishing {name} {version} to {cdn_dir}")
     if dry_run:
         log_info("Dry run: no files will be written")
@@ -5392,6 +5417,7 @@ Asset Pipeline Examples:
   media audit duck v1                            # Verify asset integrity against Bitcoin
   media audit                                    # Full integrity audit of entire library
   media publish duck v1 --cdn /srv/cdn-mirror    # Project a build into a local CDN tree
+  media publish duck v3 --cdn /srv/cdn-mirror    # A fix is a new version: v2 stays immutable
   media build duck v2 --agent --publish --cdn /srv/cdn-mirror
   media migrate                                  # Migrate legacy folders to 1:1 mirror layout
   media list                                     # List managed assets and active versions
@@ -5460,6 +5486,11 @@ Automation & Keys Examples:
         parser.add_argument("--no-latest", action="store_true", help="Upload the version without switching the 'latest' pointer")
         parser.add_argument("--delete", action="store_true", help="Delete files in the target version that this build no longer produces")
         parser.add_argument("--dry-run", action="store_true", help="Print planned operations without writing")
+        parser.add_argument(
+            "--republish",
+            action="store_true",
+            help="Overwrite a version that is already published (versions are write-once; prefer a new version)",
+        )
 
     p_build.add_argument("--publish", action="store_true", help="Publish the built version to the local CDN directory after a successful build")
     _add_publish_flags(p_build)
@@ -5641,6 +5672,7 @@ Automation & Keys Examples:
                     update_latest=not args.no_latest,
                     delete_extra=args.delete,
                     dry_run=args.dry_run,
+                    republish=getattr(args, "republish", False),
                 )
             )
 
@@ -5660,6 +5692,7 @@ Automation & Keys Examples:
                 update_latest=not args.no_latest,
                 delete_extra=args.delete,
                 dry_run=args.dry_run,
+                republish=getattr(args, "republish", False),
             )
         )
 

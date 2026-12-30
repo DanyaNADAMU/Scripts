@@ -49,7 +49,7 @@ _media_completions() {
             return 0
             ;;
         build)
-            local opts="-m --master -r --raw -d --dir -p --proofs-dir --sizes --resize-mode --pad-color --agent --ssh-agent --key-name --wm-key --wm-key-name --bw --bw-item --no-sign --no-stamp --force --keep-stale --tsa --publish --cdn --cdn-url --no-latest --delete --dry-run -h --help"
+            local opts="-m --master -r --raw -d --dir -p --proofs-dir --sizes --resize-mode --pad-color --agent --ssh-agent --key-name --wm-key --wm-key-name --bw --bw-item --no-sign --no-stamp --force --keep-stale --tsa --publish --cdn --cdn-url --no-latest --delete --dry-run --republish -h --help"
             if [ -d "$icons_dir" ]; then
                 local assets
                 assets="$(find "$icons_dir" -maxdepth 1 -mindepth 1 -type d ! -name ".*" -exec basename {} \; 2>/dev/null)"
@@ -60,7 +60,7 @@ _media_completions() {
             return 0
             ;;
         publish)
-            local opts="-d --dir --cdn --cdn-url --no-latest --delete --dry-run -h --help"
+            local opts="-d --dir --cdn --cdn-url --no-latest --delete --dry-run --republish -h --help"
             if [ -d "$icons_dir" ]; then
                 local assets
                 assets="$(find "$icons_dir" -maxdepth 1 -mindepth 1 -type d ! -name ".*" -exec basename {} \; 2>/dev/null)"

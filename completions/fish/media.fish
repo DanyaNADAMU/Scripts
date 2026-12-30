@@ -90,6 +90,7 @@ complete -c media -f -n '__fish_seen_subcommand_from build' -l publish -d 'Publi
 complete -c media -n '__fish_seen_subcommand_from build publish' -l cdn -r -F -d 'Local CDN directory'
 complete -c media -f -n '__fish_seen_subcommand_from build publish' -l cdn-url -x -d 'Base URL printed with the result'
 complete -c media -f -n '__fish_seen_subcommand_from build publish' -l no-latest -d 'Publish without switching the latest pointer'
+complete -c media -f -n '__fish_seen_subcommand_from build publish' -l republish -d 'Overwrite a version that is already published'
 complete -c media -f -n '__fish_seen_subcommand_from build publish' -l delete -d 'Delete files this build no longer produces'
 complete -c media -f -n '__fish_seen_subcommand_from build publish' -l dry-run -d 'Print planned operations without writing'
 
