@@ -9,6 +9,15 @@ is a release without a description.
 
 ## [Unreleased]
 
+## [v1.2.1] - 2026-12-30
+
+### Fixed
+
+- `scripts update` honoured `SCRIPTS_REF` for single-file downloads but still
+  fetched the whole tree from `archive/refs/heads/main.tar.gz`, so a pinned host
+  silently installed the moving `main` snapshot. The archive URL now uses the
+  requested ref, which is what makes the Ansible pin real.
+
 ### Fixed
 
 - `.allowed_signers` listed two keys, neither of which signs commits in this
