@@ -52,6 +52,12 @@ is a release without a description.
   agent-backed signing (single prompt, exact key selection, fail-closed paths).
 
 ### Fixed
+- **`media keys show` describes the certificate mode it is actually in.** With an
+  Ed25519 key bound by `media keys gen --agent`, the C2PA signing key is derived in
+  RAM per build, so the screen now says one `[Authorize]` prompt and a derived
+  in-memory key instead of claiming "0 bytes in RAM"; the legacy agent-key mode
+  still reports two prompts. The hint shown for local credentials no longer
+  promises "zero keys in RAM / disk".
 
 - `scripts doctor` reports `/usr/bin` as the install path when the package owns
   the files. It printed `/usr/local/bin`, a directory this manager writes to and
