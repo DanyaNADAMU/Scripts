@@ -15,3 +15,4 @@ desktop/bisync_synced.sh:bisync-synced:desktop:Bidirectional Google Drive sync w
 desktop/gdrive_upload.sh:gdrive-upload:desktop:Quick upload of files and folders directly to Google Drive via Rclone
 desktop/bluetooth_send.sh:bluetooth-send:desktop:Send files to paired phone via Bluetooth (blueman-sendto)
 
+desktop/rclone_crypt_mirror.py:rclone-crypt-mirror:desktop:Mirror a cloud tree locally, decrypting every configured crypt subtree and copying the rest verbatim

@@ -1,0 +1,30 @@
+# Bash completion for rclone-crypt-mirror
+_rclone_crypt_mirror_completions() {
+    local cur prev
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    case "$prev" in
+        --dst|--lock-dir)
+            _filedir -d
+            return 0
+            ;;
+        --rclone-bin|--rclone-config)
+            _filedir
+            return 0
+            ;;
+        --max-parallel|--transfers|--checkers|--lock-timeout|--max-delete)
+            COMPREPLY=($(compgen -W "1 2 3 4 8 12 16 24 300" -- "$cur"))
+            return 0
+            ;;
+    esac
+
+    if [[ "$cur" == -* ]]; then
+        COMPREPLY=($(compgen -W "-h --help --src --dst --rclone-bin --rclone-config \
+--max-parallel --transfers --checkers --lock-dir --lock-timeout --max-delete \
+--rclone-arg --dry-run --explain --json --allow-empty-src --allow-fuse-dst \
+--verify-sizes -v --verbose -q --quiet" -- "$cur"))
+    fi
+    return 0
+}
+complete -F _rclone_crypt_mirror_completions rclone-crypt-mirror

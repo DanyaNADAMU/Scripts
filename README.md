@@ -37,6 +37,7 @@ scripts/
 │   ├── bisync_synced.sh     # Resilient bidirectional Google Drive sync with Btrfs snapshots
 │   ├── gdrive_upload.sh     # Rapid direct file/folder upload to Google Drive
 │   ├── bluetooth_send.sh    # Dynamic Bluetooth transfer to paired phone
+│   ├── rclone_crypt_mirror.py # One-way mirror with automatic crypt decryption
 │   ├── keylight.py          # High-performance keyboard RGB backlight profile switcher
 │   └── compat/              # Integration bridges & upstream compatibility shims
 │       ├── nautilus_kdeconnect.sh # URL & path translator for GNOME Nautilus
@@ -214,4 +215,5 @@ Rich argument and flag completions (`setup-user --<Tab>`, `scripts <Tab>`) are i
 | `bisync-synced` | `desktop/bisync_synced.sh` | **Desktop** | Bidirectional Google Drive sync with Btrfs snapshot protection and notifications. | Bash, `rclone`, `btrfs-progs` |
 | `gdrive-upload` | `desktop/gdrive_upload.sh` | **Desktop** | Quick upload of files and folders directly to Google Drive via Rclone. | Bash, `rclone` |
 | `bluetooth-send` | `desktop/bluetooth_send.sh` | **Desktop** | Wireless file transfer to paired mobile phone via Bluetooth. | Bash, `blueman-sendto` |
+| `rclone-crypt-mirror` | `desktop/rclone_crypt_mirror.py` | **Desktop** | One-way mirror of a cloud tree into a local directory, decrypting every crypt subtree configured inside it and copying everything else verbatim. | Python $\ge$ 3.11, `uv`, `rclone` |
 

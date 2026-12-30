@@ -1,0 +1,170 @@
+.TH RCLONE-CRYPT-MIRROR 1 "December 2026" "scripts" "User Commands"
+.SH NAME
+rclone-crypt-mirror \- mirror a cloud tree locally, decrypting every configured crypt subtree
+.SH SYNOPSIS
+.B rclone-crypt-mirror
+\fB\-\-src\fR \fIREMOTE:PATH\fR
+\fB\-\-dst\fR \fIDIR\fR
+[\fIOPTIONS\fR]
+.SH DESCRIPTION
+\fBrclone-crypt-mirror\fR copies a complete cloud directory tree into a local
+directory. Any subtree that the user has configured as an \fBrclone crypt\fR
+remote inside that tree is mirrored \fBdecrypted\fR; everything else is mirrored
+verbatim. There is no manifest, no state file and no registration step: adding or
+removing a crypt section in \fBrclone.conf\fR changes the behaviour of the next run.
+.PP
+Every path is served by exactly one producer. A path claimed by a resolvable
+crypt remote is decrypted; every other path is copied as it is. A missing key, a
+wrong key, an unreadable configuration or a vanished folder therefore never means
+"skipped": the bytes still arrive, as ciphertext, and the run reports a failure.
+.PP
+Each claimed subtree is processed in three steps: an additive \fBrclone copy\fR,
+a verification that every decrypted name is present locally, and only then an
+\fBrclone sync\fR that removes stale ciphertext. The destructive step is
+unreachable without a successful verification, so an interrupted or failed
+decryption cannot empty a subtree that was already decrypted.
+.PP
+The tool writes native files to a local filesystem only; unchanged files keep
+their inode and modification time, so incremental backups (Borg, Pika, Restic)
+stay fast.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Display the synopsis, the options and an example, then exit with status 0.
+.TP
+.BI \-\-src " REMOTE:PATH"
+Source remote and path inside it. Required unless \fBRCM_SRC\fR is set.
+.TP
+.BI \-\-dst " DIR"
+Local destination directory. Required unless \fBRCM_DST\fR is set.
+.TP
+.BI \-\-rclone-bin " PATH"
+rclone binary to use (default: \fBrclone\fR from \fB$PATH\fR).
+.TP
+.BI \-\-rclone-config " PATH"
+Explicit \fBrclone.conf\fR. Needed for tests and for isolated runs.
+.TP
+.BI \-\-max-parallel " N"
+Maximum number of crypt subtrees processed concurrently (default: 3).
+.TP
+.BI \-\-transfers " N"
+Global transfer budget, divided across the concurrent subtrees (default: 12).
+.TP
+.BI \-\-checkers " N"
+Global checker budget, divided across the concurrent subtrees (default: 24).
+.TP
+.BI \-\-lock-dir " DIR"
+Where the exclusive lock file lives (default: \fB$XDG_RUNTIME_DIR\fR, else the temp directory).
+.TP
+.BI \-\-lock-timeout " SECONDS"
+How long to wait for the destination lock; 0 fails immediately (default: 300).
+.TP
+.BI \-\-max-delete " N"
+Pass \fB\-\-max-delete\fR to every \fBrclone sync\fR call.
+.TP
+.BI \-\-rclone-arg " FLAG"
+Extra rclone flag, repeatable, for backend tuning such as
+\fB--rclone-arg=--drive-pacer-min-sleep=20ms\fR.
+\fB--delete-excluded\fR, \fB--ignore-errors\fR and \fB--checksum\fR are refused.
+.TP
+.B \-\-dry-run
+Passes \fB--dry-run\fR to every rclone call and creates nothing.
+.TP
+.B \-\-explain
+Print the resolved route map, which path is decrypted by which remote, and exit
+without touching anything.
+.TP
+.B \-\-json
+Emit the \fB--explain\fR output as JSON.
+.TP
+.B \-\-allow-empty-src
+Permit an empty source to empty a populated destination. Without it the run
+refuses, which is the guard against a mis-typed or reset remote.
+.TP
+.B \-\-allow-fuse-dst
+Permit a destination inside an \fBrclone\fR FUSE mount, which is refused by default.
+.TP
+.B \-\-verify-sizes
+Also compare file sizes during verification. Off by default because export-based
+backends report native documents with a placeholder size.
+.TP
+.BR \-v ", " \-\-verbose
+Log every rclone invocation.
+.TP
+.BR \-q ", " \-\-quiet
+Print errors and warnings only.
+.SH EXIT STATUS
+.TP
+.B 0
+The base pass and every crypt subtree succeeded. Warnings are allowed.
+.TP
+.B 1
+At least one rclone operation failed; the raw ciphertext was copied where possible.
+.TP
+.B 2
+Configuration or validation error, including a forbidden rclone flag.
+.TP
+.B 3
+The destination lock was not obtained within \fB--lock-timeout\fR.
+.TP
+.B 4
+A safety guard refused the run (empty source over a populated destination).
+.TP
+.B 130
+Interrupted by \fBSIGINT\fR after stopping child processes.
+.TP
+.B 143
+Interrupted by \fBSIGTERM\fR after stopping child processes.
+.SH ENVIRONMENT
+.TP
+.B RCM_SRC, RCM_DST
+Default for \fB--src\fR and \fB--dst\fR.
+.TP
+.B RCM_RCLONE_BIN, RCLONE_CONFIG
+Default for \fB--rclone-bin\fR and \fB--rclone-config\fR.
+.TP
+.B RCM_MAX_PARALLEL, RCM_TRANSFERS, RCM_CHECKERS
+Defaults for the concurrency and budget options.
+.TP
+.B RCM_LOCK_DIR, RCM_LOCK_TIMEOUT, RCM_MAX_DELETE
+Defaults for the locking and deletion options.
+.TP
+.B RCLONE_CONFIG_PASS
+Forwarded to rclone, so an encrypted configuration works unattended.
+.SH EXAMPLES
+Mirror a tree and see how it will be handled:
+.PP
+.nf
+.RS
+rclone-crypt-mirror --src gdrive:Synced --dst "$HOME/Mirror/Synced" --explain
+.RE
+.fi
+.PP
+Trial run, then the real one, tuned for Google Drive:
+.PP
+.nf
+.RS
+rclone-crypt-mirror --src gdrive:Synced --dst "$HOME/Mirror/Synced" --dry-run
+rclone-crypt-mirror --src gdrive:Synced --dst "$HOME/Mirror/Synced" \\
+    --rclone-arg=--drive-chunk-size=64M
+.RE
+.fi
+.PP
+From a pre-backup hook, waiting up to five minutes for a timer that is already running:
+.PP
+.nf
+.RS
+rclone-crypt-mirror --src gdrive:Synced --dst "$HOME/Mirror/Synced" --lock-timeout 300
+.RE
+.fi
+.SH NOTES
+The tool requires no particular shell; the examples above are POSIX \fBsh\fR and
+work in \fBsh\fR, \fBbash\fR, \fBzsh\fR and \fBfish\fR.
+.PP
+A crypt remote built on \fBalias\fR remotes is resolved automatically, including
+chains. A crypt remote built on \fBunion\fR, \fBcombine\fR, \fBchunker\fR or another
+crypt remote is not resolvable to a raw path: it is reported on stderr and its
+subtree is copied as ciphertext.
+.SH SEE ALSO
+.BR rclone (1),
+.BR scripts (1)

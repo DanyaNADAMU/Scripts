@@ -1,0 +1,27 @@
+#compdef rclone-crypt-mirror
+
+_rclone-crypt-mirror() {
+    _arguments \
+        '(-h --help)'{-h,--help}'[Show help message]' \
+        '--src[Source remote and path]:remote:_message "remote:path"' \
+        '--dst[Local destination directory]:directory:_files -/' \
+        '--rclone-bin[Path to the rclone binary]:file:_files' \
+        '--rclone-config[Path to rclone.conf]:file:_files' \
+        '--max-parallel[Decrypt at most N subtrees at once]:number:' \
+        '--transfers[Global transfer budget]:number:' \
+        '--checkers[Global checker budget]:number:' \
+        '--lock-dir[Directory for the lock file]:directory:_files -/' \
+        '--lock-timeout[Seconds to wait for the lock]:number:' \
+        '--max-delete[Pass --max-delete to rclone sync]:number:' \
+        '*--rclone-arg[Extra rclone flag]:flag:' \
+        '--dry-run[Show what would happen without changing anything]' \
+        '--explain[Print the resolved route map and exit]' \
+        '--json[Emit --explain output as JSON]' \
+        '--allow-empty-src[Allow an empty source to empty the destination]' \
+        '--allow-fuse-dst[Allow a destination inside an rclone FUSE mount]' \
+        '--verify-sizes[Also compare file sizes during verification]' \
+        '(-v --verbose)'{-v,--verbose}'[Log every rclone invocation]' \
+        '(-q --quiet)'{-q,--quiet}'[Errors and warnings only]'
+}
+
+_rclone-crypt-mirror "$@"
