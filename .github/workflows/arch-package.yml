@@ -47,7 +47,12 @@ jobs:
       - name: Validate .SRCINFO consistency
         run: |
           su builduser -c "makepkg --printsrcinfo > .SRCINFO.generated"
-          if ! diff -u .SRCINFO .SRCINFO.generated; then
+          # pkgver is derived from `git describe` at build time, so it cannot be
+          # pinned in a file that is committed before the tag exists. Compare
+          # everything else; the version itself is the tag's job to state.
+          grep -v '^[[:space:]]*pkgver = ' .SRCINFO          > .SRCINFO.cmp
+          grep -v '^[[:space:]]*pkgver = ' .SRCINFO.generated  > .SRCINFO.cmp.generated
+          if ! diff -u .SRCINFO.cmp .SRCINFO.cmp.generated; then
             echo "Error: .SRCINFO is out of sync with PKGBUILD! Run 'scripts pkgbuild --printsrcinfo'." >&2
             exit 1
           fi

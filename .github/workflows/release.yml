@@ -1,0 +1,78 @@
+name: Release
+
+# A release is the only install source (docs/STANDARDS.md §9). This workflow
+# refuses a tag that is not signed, not on main, or not described in the
+# CHANGELOG, and publishes exactly two verifiable objects: the source archive
+# and SHA256SUMS covering it and the pinned install.sh.
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag signature, ancestry and CHANGELOG section
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          git config gpg.ssh.allowedSignersFile .allowed_signers
+          git fetch --force origin main:refs/remotes/origin/main
+
+          if ! git tag -v "$TAG" 2>&1 | tee /tmp/tag-verify.log; then
+            echo "Error: tag $TAG is not a valid signed tag." >&2
+            exit 1
+          fi
+
+          if ! git merge-base --is-ancestor "$TAG^{commit}" refs/remotes/origin/main; then
+            echo "Error: tag $TAG does not point at a commit on main." >&2
+            exit 1
+          fi
+
+          if ! grep -q "^## \[$TAG\]" CHANGELOG.md; then
+            echo "Error: CHANGELOG.md has no '## [$TAG]' section." >&2
+            exit 1
+          fi
+
+      - name: Build source archive and checksums
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          git archive --format=tar.gz --prefix="scripts-${TAG}/" \
+            -o "dist/scripts-${TAG}.tar.gz" "$TAG^{tree}"
+          git show "$TAG:install.sh" > "dist/install.sh"
+          ( cd dist && sha256sum "scripts-${TAG}.tar.gz" install.sh > SHA256SUMS )
+          cat dist/SHA256SUMS
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          notes="$(mktemp)"
+          # The release section, without the heading line and without the next
+          # section that follows it.
+          sed -n "/^## \[$TAG\]/,/^## \[/p" CHANGELOG.md | sed '$d' | tail -n +2 > "$notes"
+          if [ ! -s "$notes" ]; then
+            echo "Error: the CHANGELOG section for $TAG is empty." >&2
+            exit 1
+          fi
+          gh release create "$TAG" \
+            --title "$TAG" \
+            --notes-file "$notes" \
+            "dist/scripts-${TAG}.tar.gz" \
+            dist/install.sh \
+            dist/SHA256SUMS

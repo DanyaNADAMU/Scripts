@@ -9,6 +9,8 @@ is a release without a description.
 
 ## [Unreleased]
 
+## [v1.2.0] - 2026-12-30
+
 ### Added
 
 - **`rclone-crypt-mirror`**: one-way mirror of a cloud tree into a local
@@ -48,6 +50,9 @@ is a release without a description.
   the package manager and names `paru -Syu` instead.
 - `install.sh --ref <tag|sha>` and `SCRIPTS_REF`: an unattended bootstrap can
   name the release it installs instead of resolving the moving `main` branch.
+- `.github/workflows/release.yml`: a tag-triggered release that refuses an
+  unsigned tag, a tag off `main`, or a missing CHANGELOG section, and publishes
+  the source archive plus `SHA256SUMS` covering it and the pinned `install.sh`.
 
 ### Changed
 
@@ -62,6 +67,9 @@ is a release without a description.
   the background hook reports instead. `scripts doctor --fix` still installs.
 - `uv` is an optional dependency of the Arch package; `pkgver` derives from the
   release tag.
+- `pkgver` collapses `git describe`'s `-0-g<sha>` at an exact tag, so the version
+  is `1.2.0` rather than `1.2.0.r0.g<sha>`; the packaging CI no longer diffs the
+  derived `pkgver` line, which a committed `.SRCINFO` cannot pin.
 
 ### Fixed
 
