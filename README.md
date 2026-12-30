@@ -98,9 +98,14 @@ cd ~/projects/scripts
 ./scripts update
 ```
 
-Ensure `~/.local/bin` is in your `$PATH` (in `~/.zshrc` or `~/.bashrc`):
+Ensure `~/.local/bin` is in `$PATH`. Use the form for your shell:
 ```bash
+# bash / zsh — add to ~/.bashrc or ~/.zshrc
 export PATH="$HOME/.local/bin:$PATH"
+```
+```fish
+# fish — persists across sessions
+fish_add_path ~/.local/bin
 ```
 
 ---
@@ -110,11 +115,9 @@ export PATH="$HOME/.local/bin:$PATH"
 For Arch Linux, CachyOS, and other ALPM-based systems, `scripts` provides native first-class integration:
 
 #### A. AUR Helper (Paru / Yay)
-```bash
-paru -S scripts-git
-# or
-yay -S scripts-git
-```
+> **Not published yet.** There is no `scripts-git` package in the AUR, so
+> `paru -S scripts-git` fails. Until it is published (task `AHQQ06`), build the
+> package locally with option B or C below.
 
 #### B. Intelligent Bootstrap Installer (`install.sh`)
 When executed on Arch Linux or CachyOS, `install.sh` automatically detects the environment:
@@ -138,7 +141,7 @@ scripts pkgbuild -i
 makepkg -si
 ```
 
-This builds and installs `scripts-git`, placing binaries in `/usr/bin`, registering man pages and shell completions (Bash, Zsh, Fish), and configuring the ALPM post-transaction update hook (`/usr/share/libalpm/hooks/99scripts.hook`).
+This builds and installs `scripts-git`, placing binaries in `/usr/bin`, registering man pages and shell completions (Bash, Zsh, Fish), and installing the ALPM hook in **check-only** form (`/usr/share/libalpm/hooks/99scripts.hook`): it compares the installed version with the newest tag and writes nothing, because those files belong to `pacman`. Real updates arrive through the package manager.
 
 ---
 
