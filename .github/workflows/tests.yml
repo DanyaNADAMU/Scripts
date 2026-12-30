@@ -1,0 +1,59 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/rclone_crypt_mirror.py'
+      - 'tests/**'
+      - 'completions/**'
+      - 'docs/man/**'
+      - 'manifest.txt'
+      - 'pyproject.toml'
+      - '.github/workflows/tests.yml'
+  pull_request:
+    paths:
+      - 'desktop/rclone_crypt_mirror.py'
+      - 'tests/**'
+      - 'completions/**'
+      - 'docs/man/**'
+      - 'manifest.txt'
+      - 'pyproject.toml'
+      - '.github/workflows/tests.yml'
+  workflow_dispatch:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The integration tests drive a real rclone against local + crypt remotes,
+      # so the binary is pinned by version and checksum rather than "latest".
+      - name: Install rclone
+        run: |
+          curl -fsSL -o /tmp/rclone.zip \
+            https://downloads.rclone.org/v1.76.1/rclone-v1.76.1-linux-amd64.zip
+          echo "76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31  /tmp/rclone.zip" \
+            | sha256sum -c -
+          unzip -q /tmp/rclone.zip -d /tmp
+          sudo install -m755 /tmp/rclone-v1.76.1-linux-amd64/rclone /usr/local/bin/rclone
+          rclone version
+
+      - name: Install shell and man tooling
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zsh fish groff-base
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Lint
+        run: |
+          uvx ruff check desktop/rclone_crypt_mirror.py tests/
+          uvx ruff format --check desktop/rclone_crypt_mirror.py tests/
+
+      - name: Unit and integration tests
+        run: uv run --python 3.11 --with pytest==8.3.4 pytest tests/ -q
