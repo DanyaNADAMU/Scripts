@@ -9,6 +9,13 @@ is a release without a description.
 
 ## [Unreleased]
 
+### Changed
+
+- `packaging/aur/scripts` now names `v1.2.2` with the archive's real `sha256`,
+  the first tag the recipe can actually build from. CI builds that tree on every
+  change instead of only validating its metadata, so a recipe naming an
+  unsatisfiable tag fails before publication rather than after it.
+
 ## [v1.2.2] - 2026-12-30
 
 ### Fixed
