@@ -130,16 +130,16 @@ durably.
 ## Phases
 
 - [x] P1 Task `A0XGYB`, worktree, ruleset baseline.
-- [ ] P2 Plan file (this document).
-- [ ] P3 Normative docs: `docs/STANDARDS.md` §6–§9, `docs/{en,ru}/policy.md`,
+- [x] P2 Plan file (this document).
+- [x] P3 Normative docs: `docs/STANDARDS.md` §6–§9, `docs/{en,ru}/policy.md`,
       README truth-up, `CHANGELOG.md`.
-- [ ] P4 Manager: marker, unified `run` gate, `check` mode, default mechanism
+- [x] P4 Manager: marker, unified `run` gate, `check` mode, default mechanism
       set, package ownership guard, deps report-only on the automatic path.
-- [ ] P5 Units and hooks: systemd service, apt hook, ALPM hook, shell/cron
+- [x] P5 Units and hooks: systemd service, apt hook, ALPM hook, shell/cron
       snippets all switched to `autoupdate run`; ALPM hook narrowed.
-- [ ] P6 Packaging: `PKGBUILD` (`uv` optdepend, tag-derived version),
+- [x] P6 Packaging: `PKGBUILD` (`uv` optdepend, tag-derived version),
       `.SRCINFO` in lockstep with F14.
-- [ ] P7 Verification and commit series.
+- [x] P7 Verification and commit series.
 
 ## Verification
 
@@ -151,6 +151,23 @@ durably.
   `paru -Syu` hint.
 - `.SRCINFO` matches `PKGBUILD` byte-for-byte in field order (CI enforces).
 - `git grep` for the removed claims: `macOS`, `Cross-platform`, `verifies SHA-256`.
+
+## Verification log
+
+- `bash -n scripts install.sh` clean; manager runs `--help`, `list`,
+  `autoupdate --help`.
+- Throwaway `HOME`: default user mechanism installs a systemd user unit whose
+  `ExecStart` is `autoupdate run --scope user`; `disable` writes
+  `~/.local/state/scripts/autoupdate.disabled`; the next `update` reports
+  "disabled by owner" and installs nothing; `status` shows the marker.
+- Gate: a second `autoupdate run` inside the window exits `0` with no output.
+- `check` with a stubbed GitHub API prints the newer version and exits `0`;
+  with `-q` prints nothing; offline it exits `0` silently.
+- `manager_is_package_owned` returns true for a regular file and false for a
+  symlink under a stubbed `pacman`; `path_hint` prints `fish_add_path` for fish
+  and `export` for zsh.
+- `install.sh --ref` without a value exits `1`; with one it is consumed by the
+  bootstrap and not forwarded to the manager.
 
 ## Risks
 
