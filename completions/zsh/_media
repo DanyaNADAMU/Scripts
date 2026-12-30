@@ -5,6 +5,7 @@ _media() {
     commands=(
         'init:Initialize directory structure for an asset version'
         'build:Build, sign, and render multi-scale dist assets from master'
+        'publish:Publish a built version into a local CDN directory'
         'audit:Run full non-blocking integrity and proof audit'
         'list:List managed assets, versions, and latest symlinks'
         'upgrade:Recursively upgrade OpenTimestamps proofs in Bitcoin'
@@ -51,6 +52,25 @@ _media() {
                         '--no-sign[Skip C2PA showcase signing]' \
                         '--no-stamp[Skip OpenTimestamps Bitcoin anchoring]' \
                         '--force[Bypass audit mismatch and re-stamp source files]' \
+                        '--keep-stale[Keep generated files this build no longer produces]' \
+                        '--publish[Publish the built version after a successful build]' \
+                        '--cdn[Local CDN directory]:cdn directory:_files -/' \
+                        '--cdn-url[Base URL printed with the result]:url:' \
+                        '--no-latest[Publish without switching the latest pointer]' \
+                        '--delete[Delete files inside the target version that this build no longer produces]' \
+                        '--dry-run[Print planned operations without writing]' \
+                        '(-h --help)'{-h,--help}'[Display help message]'
+                    ;;
+                publish)
+                    _arguments \
+                        '1:asset name:' \
+                        '2:version tag:' \
+                        '(-d --dir)'{-d,--dir}'[Base icons library directory]:icons directory:_files -/' \
+                        '--cdn[Local CDN directory]:cdn directory:_files -/' \
+                        '--cdn-url[Base URL printed with the result]:url:' \
+                        '--no-latest[Publish without switching the latest pointer]' \
+                        '--delete[Delete files inside the target version that this build no longer produces]' \
+                        '--dry-run[Print planned operations without writing]' \
                         '(-h --help)'{-h,--help}'[Display help message]'
                     ;;
                 audit)

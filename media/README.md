@@ -131,3 +131,58 @@ media build duck v1 --agent
 # Verify image with watermark secret derived via SSH Agent
 media verify duck_1024_signed.png --agent
 ```
+
+### SSH Agent: one authorization per build
+
+`media keys gen --agent` binds the certificates to a key in Bitwarden Desktop. With
+an **Ed25519** key, the C2PA signing key is derived in RAM from a single agent
+signature over a fixed challenge, so one `[Authorize]` window covers both signing
+and watermarking. A separate watermark key costs a second prompt; an ECDSA key
+cannot be derived reproducibly and always costs two. If the agent is locked, the
+key is missing or the prompt is rejected, the build stops — it never falls back to
+a different key or to a host-derived secret.
+
+### Publication
+
+`media publish` projects a built version into a **local** directory; moving it to
+the public host is the caller's step (a mirrored folder, or an upload by hand).
+
+```sh
+# Build and publish in one go
+media build duck v2 --agent --publish --cdn /srv/cdn-mirror
+
+# Publish an existing build, verify at the versioned URL first
+media publish duck v2 --cdn /srv/cdn-mirror --no-latest
+media publish duck v2 --cdn /srv/cdn-mirror
+
+# Or via environment, for scripts and systemd units
+MEDIA_CDN=/srv/cdn-mirror MEDIA_CDN_URL=https://cdn.example.org media publish duck v2
+
+# See what would happen without touching the disk
+media publish duck v2 --cdn /srv/cdn-mirror --dry-run
+```
+
+The published layout is:
+
+```text
+<cdn>/<name>/<version>/            # generated/* copied flat
+<cdn>/<name>/<version>/signed/     # signed/* copied here
+<cdn>/<name>/<version>/manifest.json
+<cdn>/<name>/latest                # plain text, one line: the version name
+```
+
+Rules that are not obvious from the layout:
+
+- **`watermark` is removed from the published `manifest.json`.** It is a signing
+  secret; `metadata` (author, domain, licence, description) stays.
+- Sources (`raw/`, `to_sign/`, `to_generate/`), proofs (`*.ots`) and dotfiles
+  (including `signed/.backup/`) are never copied.
+- `latest` is a **text file**, not a symlink, and is written **last** — after every
+  file it names — so a mirror never switches to a half-uploaded version.
+- Files are written `0644` through a temporary file, so re-publishing over a
+  `0444` release works and no reader ever sees a partial asset.
+- Asset names and versions must be URL-safe (`[A-Za-z0-9][A-Za-z0-9._-]*`); the
+  name `latest` is reserved for the pointer.
+- A stale output is dropped: if `manifest.json` no longer lists a size or format,
+  the rebuild removes that file from `generated/` (`--keep-stale` opts out), so it
+  cannot be published by accident.

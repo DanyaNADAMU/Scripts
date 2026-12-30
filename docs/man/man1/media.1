@@ -27,6 +27,19 @@ media \- unified media lifecycle: C2PA attestation, invisible watermarking, Bitc
 .RB [ \-\-no\-sign ]
 .RB [ \-\-no\-stamp ]
 .RB [ \-\-force ]
+.RB [ \-\-keep\-stale ]
+.RB [ \-\-publish ]
+.RB [ \-\-cdn " dir" ]
+.br
+.B media publish
+.I name
+.I version
+.RB [ \-d " dir" ]
+.RB [ \-\-cdn " dir" ]
+.RB [ \-\-cdn\-url " url" ]
+.RB [ \-\-no\-latest ]
+.RB [ \-\-delete ]
+.RB [ \-\-dry\-run ]
 .br
 .B media audit
 .RI [ name ]
@@ -96,6 +109,9 @@ Initializes the standardized directory hierarchy (\fBsource/raw/\fR, \fBsource/m
 .TP
 .B build \fIname\fR \fIversion\fR
 Constructs a complete versioned release from source materials in \fBto_sign/to_generate/\fR. Automatically discovers all source canvases (SVG, PNG, WebP, GIF, MP4, MOV, WebM), intelligently matches optimal source images or video streams to targets based on aspect ratio and format, and applies fitting policies (\fBpad\fR with alpha letterboxing, \fBcrop\fR, \fBstretch\fR, or \fBfit\fR). Locks source files (\fBchmod 0444\fR), anchors sources in Bitcoin, produces the signed 1024px showcase release, generates downscaled distribution formats (WebP, PNG, SVG, GIF, MP4/WebM video scaling with poster extraction), multi-layer \fBfavicon.ico\fR, and updates the atomic \fBlatest\fR symlink.
+.TP
+.B publish \fIname\fR \fIversion\fR
+Projects a built version into a local CDN directory. \fBgenerated/\fR is copied flat into \fI<cdn>/<name>/<version>/\fR, \fBsigned/\fR into a \fBsigned/\fR subdirectory, and \fBmanifest.json\fR is written as strict JSON with the \fBwatermark\fR object removed (it is a signing secret). Sources (\fBraw/\fR, \fBto_sign/\fR), proofs (\fI.ots\fR) and dotfiles are never copied. The plain-text pointer \fI<cdn>/<name>/latest\fR is written last, after every file it names, because a mirror reads it to decide which version a stable URL serves.
 .TP
 .B audit [\fIname\fR] [\fIversion\fR]
 Executes a full non-blocking diagnostic pass across an asset version, an entire asset, or the whole library.
@@ -167,7 +183,7 @@ Sets the canvas fitting policy when source and target aspect ratios differ (\fBp
 Sets the background fill color for \fBpad\fR mode (e.g. \fBtransparent\fR, \fB#ffffff\fR). Defaults to \fBtransparent\fR. Overrides \fBmanifest.json\fR.
 .TP
 .BI \-\-agent ", " \-\-ssh\-agent
-Signs via OpenSSH Agent callback (Bitwarden Desktop \fB[Authorize]\fR GUI prompt). The raw private key never leaves the Bitwarden process (0 bytes in Python memory, 0 bytes on disk).
+Signs via OpenSSH Agent callback (Bitwarden Desktop \fB[Authorize]\fR GUI prompt). The raw private key never leaves the Bitwarden process (0 bytes in Python memory, 0 bytes on disk). With an Ed25519 key bound by \fBmedia keys gen \-\-agent\fR, the C2PA signing key is derived in RAM from a single agent signature, so one \fB[Authorize]\fR window covers the whole build; a separate watermark key costs a second one. A missing or refusing agent is a hard error, never a silent fallback to another key.
 .TP
 .BI \-\-key\-name " name"
 Specifies the SSH key comment/identifier in the agent (default: \fBc2pa-signer\fR).
@@ -183,6 +199,27 @@ Bypasses OpenTimestamps blockchain anchoring.
 .TP
 .BI \-\-force
 Forces re-building and re-stamping even if pre-flight audit reports mismatches.
+.TP
+.BI \-\-keep\-stale
+Keeps files in \fBgenerated/\fR that the current manifest no longer produces. By default they are removed, so a size or format dropped from \fBmanifest.json\fR cannot keep being published.
+.TP
+.BI \-\-publish
+After a successful build, publishes the version to the directory given by \fB\-\-cdn\fR or \fB$MEDIA_CDN\fR. Fails with exit code 2 when no destination is configured.
+.TP
+.BI \-\-cdn " dir"
+Local CDN directory for publication. No default is compiled in; \fB$MEDIA_CDN\fR is used when the flag is absent.
+.TP
+.BI \-\-cdn\-url " url"
+Base URL printed next to the published paths (e.g. \fBhttps://cdn.example.org\fR). Defaults to \fB$MEDIA_CDN_URL\fR.
+.TP
+.BI \-\-no\-latest
+Publishes the version without switching the \fBlatest\fR pointer, so a release can be verified at its versioned URL first.
+.TP
+.BI \-\-delete
+Deletes files inside the target version directory that the current build no longer produces.
+.TP
+.BI \-\-dry\-run
+Prints the planned publication without writing any file.
 .TP
 .BI \-\-json
 Outputs raw structured inspection data in JSON format for scripting.
@@ -205,6 +242,21 @@ Raw PEM private key passed via environment.
 .TP
 .B C2PA_CERT
 Raw PEM certificate chain passed via environment.
+.TP
+.B MEDIA_CDN
+Default local CDN directory for \fBmedia publish\fR and \fBmedia build \-\-publish\fR.
+.TP
+.B MEDIA_CDN_URL
+Base URL printed with a published version, e.g. \fBhttps://cdn.example.org\fR.
+.TP
+.B MEDIA_DOMAIN
+Overrides the signing domain seeded into \fB~/.config/nadamu/c2pa.json\fR on first run.
+.TP
+.B MEDIA_AUTHOR
+Overrides the C2PA author string seeded on first run.
+.TP
+.B C2PA_WATERMARK_SECRET
+Explicit watermark secret. When unset, the secret is derived from the configured signing key or the SSH agent.
 .SH EXAMPLES
 .PP
 .B Build new icon version from sources:
@@ -222,6 +274,15 @@ media audit duck v1
 .nf
 media sign --bw --stamp hero_banner.png
 media verify hero_banner_signed.png
+.fi
+.RE
+.PP
+.B Sign and publish to a local CDN directory:
+.RS
+.nf
+media build duck v2 --agent --publish --cdn /srv/cdn-mirror
+media publish duck v2 --cdn /srv/cdn-mirror --no-latest
+MEDIA_CDN=/srv/cdn-mirror MEDIA_CDN_URL=https://cdn.example.org media publish duck v2
 .fi
 .RE
 .PP
