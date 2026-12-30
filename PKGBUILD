@@ -8,8 +8,9 @@ pkgdesc="Unified manager and personal utilities ecosystem for nada.mu"
 arch=('any')
 url="https://github.com/DanyaNADAMU/Scripts"
 license=('MIT')
-depends=('bash' 'systemd' 'uv')
+depends=('bash' 'systemd')
 optdepends=(
+    'uv: for Python utilities (keylight, media, scan-reality, languagetool-portal)'
     'rclone: for automated cloud backup utilities (backup-seadrive, backup-seafile, bisync-synced, gdrive-upload)'
     'openrgb: for keyboard RGB backlight profile switching (keylight)'
     'libnotify: for desktop notifications (bisync-synced)'
@@ -83,7 +84,9 @@ package() {
         [ -f "$f" ] && install -Dm644 "$f" "$pkgdir/usr/share/fish/vendor_completions.d/"
     done
 
-    # 4. Install Pacman / ALPM hook
+    # 4. Install Pacman / ALPM hook.
+    # The hook is check-only: on Arch these very files belong to the package, so
+    # a network fetch must never rewrite them (docs/STANDARDS.md §8).
     install -dm755 "$pkgdir/usr/share/libalpm/hooks"
     install -Dm644 hooks/pacman/99scripts.hook "$pkgdir/usr/share/libalpm/hooks/99scripts.hook"
 }
