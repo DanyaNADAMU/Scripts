@@ -75,7 +75,14 @@ jobs:
           # otherwise 'scripts autoupdate check' compares two different versions.
           manager_version="$(sed -n 's/^VERSION="\(.*\)"/\1/p' scripts)"
           test -n "$manager_version"
-          grep -qx "pkgver=$manager_version" packaging/aur/scripts/PKGBUILD
+          recipe_version="$(sed -n 's/^pkgver=\(.*\)/\1/p' packaging/aur/scripts/PKGBUILD)"
+          # The recipe names a tag that must already exist, and its sha256 can
+          # only be computed after that tag is pushed, so it may lag one release
+          # behind the manager. It may never lead it.
+          if [ "$(printf '%s\n%s\n' "$recipe_version" "$manager_version" | sort -V | tail -n 1)" != "$manager_version" ]; then
+            echo "Error: packaging/aur/scripts names $recipe_version, ahead of VERSION=$manager_version." >&2
+            exit 1
+          fi
 
           for dir in packaging/aur/scripts packaging/aur/scripts-git; do
             chown -R builduser:builduser "$dir"
