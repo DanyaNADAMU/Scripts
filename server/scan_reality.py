@@ -9,7 +9,7 @@
 # Script:      scan_reality.py (scan-reality)
 # Category:    server
 # Description: Scan, validate and rank TLS 1.3 & HTTP/2 camouflage targets for XTLS Reality.
-# Target:      Linux / macOS
+# Target:      Linux (Debian, Arch/CachyOS)
 # Requires:    python >= 3.11, uv
 # Usage:       scan-reality [options]
 # ==============================================================================

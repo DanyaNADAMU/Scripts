@@ -17,7 +17,7 @@
 # Category:    media
 # Description: Unified media lifecycle pipeline: C2PA credentials, invisible watermarking,
 #              OpenTimestamps Bitcoin anchoring, asset generation & integrity auditing.
-# Target:      Linux / macOS
+# Target:      Linux (Debian, Arch/CachyOS)
 # Requires:    python >= 3.11, uv
 # Usage:       media <command> [options]
 # ==============================================================================
