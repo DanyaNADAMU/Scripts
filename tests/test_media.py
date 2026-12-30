@@ -484,8 +484,11 @@ def test_verify_names_the_generator_and_format(home, tmp_path, capsys):
 
 
 def test_claim_generator_label_accepts_both_shapes():
-    assert media._claim_generator_label(
-        {"claim_generator_info": [{"name": "media", "version": "2.0.0"}]}
-    ) == "media 2.0.0"
+    assert (
+        media._claim_generator_label(
+            {"claim_generator_info": [{"name": "media", "version": "2.0.0"}]}
+        )
+        == "media 2.0.0"
+    )
     assert media._claim_generator_label({"claim_generator": "legacy/1"}) == "legacy/1"
     assert media._claim_generator_label({}) == "Unknown"
