@@ -5013,6 +5013,7 @@ def keys_show(bw_item: str | None = None) -> None:
     if mode == "ssh-agent":
         key_name = cfg.get("ssh_key_name", "c2pa-signer")
         wm_key_name = cfg.get("watermark_key_name", "watermark-signer")
+        cert_mode = cfg.get("c2pa_cert_mode", "agent-key")
         sock = find_ssh_agent_socket()
         print(f"  {C_BOLD}Signing Mode:{C_RESET}     SSH Agent (Zero-Knowledge / RAM-Safe)")
         print(f"  {C_BOLD}Security Enclave:{C_RESET} Bitwarden Desktop (GUI Prompt [Authorize])")
@@ -5020,6 +5021,16 @@ def keys_show(bw_item: str | None = None) -> None:
         print(f"  {C_BOLD}Agent Socket:{C_RESET}     {sock if sock else C_RED + 'Not found' + C_RESET}")
         print(f"  {C_BOLD}C2PA Key Name:{C_RESET}    {key_name}")
         print(f"  {C_BOLD}Watermark Key:{C_RESET}    {wm_key_name}")
+        if cert_mode == "agent-hkdf":
+            print(
+                f"  {C_BOLD}Certificate:{C_RESET}      {C_GREEN}Bound to the agent-derived key "
+                f"(1 Authorize prompt per build){C_RESET}"
+            )
+        else:
+            print(
+                f"  {C_BOLD}Certificate:{C_RESET}      {C_YELLOW}Bound to the SSH key itself "
+                f"(2 Authorize prompts per build){C_RESET}"
+            )
 
         if sock and sock.exists():
             try:
@@ -5047,7 +5058,15 @@ def keys_show(bw_item: str | None = None) -> None:
             print(f"  {C_BOLD}Watermark Secret:{C_RESET} {C_YELLOW}Explicitly configured in c2pa.json{C_RESET}")
         else:
             print(f"  {C_BOLD}Watermark Secret:{C_RESET} {C_GREEN}Derived on-the-fly via SSH Agent (Zero-Disk / Ed25519){C_RESET}")
-        print(f"  {C_BOLD}Private Key RAM:{C_RESET}  {C_GREEN}0 bytes (Never leaves Bitwarden process){C_RESET}")
+        if cert_mode == "agent-hkdf":
+            # Honest wording: this mode does hold a private key in process memory,
+            # derived from one agent signature and discarded when the build ends.
+            print(
+                f"  {C_BOLD}Private Key RAM:{C_RESET}  {C_GREEN}Derived per build from one agent "
+                f"signature, never written{C_RESET}"
+            )
+        else:
+            print(f"  {C_BOLD}Private Key RAM:{C_RESET}  {C_GREEN}0 bytes (Never leaves Bitwarden process){C_RESET}")
         print(f"  {C_BOLD}Private Key Disk:{C_RESET} {C_GREEN}0 bytes (Never written to filesystem){C_RESET}\n")
         return
 
@@ -5074,9 +5093,9 @@ def keys_show(bw_item: str | None = None) -> None:
     print(f"  {C_BOLD}Config File:{C_RESET}       {DEFAULT_CONFIG_FILE}")
     print(f"  {C_BOLD}Key File:{C_RESET}         {DEFAULT_KEY_PATH} ({'Found' if DEFAULT_KEY_PATH.is_file() else 'Missing'})")
     print(f"  {C_BOLD}Cert File:{C_RESET}        {DEFAULT_CERT_PATH} ({'Found' if DEFAULT_CERT_PATH.is_file() else 'Missing'})")
-    print(f"\n  {C_CYAN}To use Bitwarden SSH Agent (Zero keys in RAM / disk):{C_RESET}")
-    print(f"    1. Create SSH Key item 'c2pa-signer' (Ed25519 or ECDSA) in Bitwarden")
-    print(f"    2. media keys gen --agent")
+    print(f"\n  {C_CYAN}To sign through Bitwarden Desktop (no private key on disk):{C_RESET}")
+    print(f"    1. Create an Ed25519 SSH Key item 'c2pa-signer' in Bitwarden")
+    print(f"    2. media keys gen --agent        # binds the certificate to the agent key")
     print(f"    3. rm -rf {DEFAULT_KEY_DIR}\n")
 
 

@@ -431,3 +431,29 @@ def test_man_page_documents_publication():
     plain = man.replace("\\-", "-")
     for token in (*PUBLICATION_FLAGS, "MEDIA_CDN", "MEDIA_CDN_URL", "publish"):
         assert token in plain, f"man page misses {token}"
+
+
+def test_keys_show_reports_the_certificate_mode(home, capsys, monkeypatch):
+    """The status screen must not claim 0 bytes in RAM when the mode derives a key."""
+    _agent_config(home)
+
+    def fake_socket(*args, **kwargs):
+        return home / "agent.sock"
+
+    def fake_keys(*args, **kwargs):
+        return list(KEYS)
+
+    monkeypatch.setattr(media, "find_ssh_agent_socket", fake_socket)
+    monkeypatch.setattr(media, "ssh_agent_list_keys", fake_keys)
+
+    media.keys_show()
+    out = capsys.readouterr().out
+    assert "1 Authorize prompt per build" in out
+    assert "Derived per build from one agent signature" in out
+    assert "0 bytes (Never leaves Bitwarden process)" not in out
+
+    _agent_config(home, c2pa_cert_mode="agent-key")
+    media.keys_show()
+    out = capsys.readouterr().out
+    assert "2 Authorize prompts per build" in out
+    assert "0 bytes (Never leaves Bitwarden process)" in out
