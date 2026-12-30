@@ -24,7 +24,7 @@ _scripts_completions() {
             return 0
             ;;
         autoupdate)
-            COMPREPLY=( $(compgen -W "status enable disable" -- "$cur") )
+            COMPREPLY=( $(compgen -W "status run check enable disable" -- "$cur") )
             return 0
             ;;
         enable|disable)

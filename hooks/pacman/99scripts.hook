@@ -1,14 +1,23 @@
 # =============================================================================
-# ALPM / Pacman Hook: 99scripts.hook
-# Description: Background update hook for nada.mu personal utilities.
-# Triggers on: 'pacman -Syu' (rate-limited to 24h, non-blocking & silent).
+# ALPM / Pacman Hook: 99scripts
+# Description: Check-only release notice for the nada.mu utilities manager.
+#
+# On Arch the installed files belong to this package, so no mechanism may
+# rewrite them from the network — that is how the package database and the disk
+# start to disagree. The hook only compares the installed version with the
+# newest release tag, reports it to the journal (and to the desktop when
+# available), and exits 0. Real updates arrive through 'paru -Syu'.
+#
+# Trigger narrowed to this package: a full 'Target = *' made every unrelated
+# upgrade reach the network (docs/STANDARDS.md §8).
 # =============================================================================
 [Trigger]
+Operation = Install
 Operation = Upgrade
 Type = Package
-Target = *
+Target = scripts-git
 
 [Action]
-Description = Checking updates for nada.mu scripts ecosystem...
+Description = Checking for a newer nada.mu scripts release...
 When = PostTransaction
-Exec = /usr/bin/bash -c "if [ -x /usr/local/bin/scripts ]; then ( /usr/local/bin/scripts autoupdate pacman >/dev/null 2>&1 & ); elif [ -x /usr/bin/scripts ]; then ( /usr/bin/scripts autoupdate pacman >/dev/null 2>&1 & ); fi"
+Exec = /usr/bin/scripts autoupdate check --quiet

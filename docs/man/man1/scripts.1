@@ -24,8 +24,14 @@ Builds a native Arch Linux / CachyOS package (\fB.pkg.tar.zst\fR) via \fBmakepkg
 .B nautilus \fR[\fIinstall\fR|\fIsync\fR|\fIlist\fR|\fIuninstall\fR]
 Manages GNOME Files (Nautilus) context menu integration scripts for rapid file uploads, bidirectional syncing, and Bluetooth transfers.
 .TP
-.B autoupdate \fR[\fIstatus\fR|\fIenable\fR|\fIdisable\fR] [\fItarget\fR]
-Manage automated updates across multiple mechanisms: systemd timers (user and system scope), interactive shell startup hooks (~/.bashrc, ~/.zshrc, ~/.config/fish/config.fish), cron jobs (crontab, /etc/cron.daily), APT hooks (/etc/apt/apt.conf.d/99scripts), Pacman hooks (/etc/pacman.d/hooks/99scripts.hook), and git post-merge hooks. Supported targets: \fBsystemd\fR, \fBshell\fR, \fBcron\fR, \fBapt\fR, \fBpacman\fR, \fBgit\fR, \fBall\fR.
+.B autoupdate \fR[\fIstatus\fR|\fIrun\fR|\fIcheck\fR|\fIenable\fR|\fIdisable\fR] [\fItarget\fR]
+Manage the package updater, the only component allowed to run without a fresh decision. It is installed by default: the APT Post-Invoke hook and the systemd system timer in system scope, the systemd user timer in user scope, and a check-only ALPM hook on Arch, where the installed files belong to \fBpacman\fR and must never be rewritten from the network.
+.PP
+Every mechanism calls \fBautoupdate run\fR, which applies the opt-out marker, a shared 24-hour stamp and a shared lock before syncing; a refusal is silent and exits 0. \fBcheck\fR compares the installed version with the newest release tag, reports it to the journal and to \fBnotify-send\fR, writes nothing and always exits 0.
+.PP
+\fBdisable\fR with the \fBall\fR target also writes a persistent opt-out marker into the state directory (\fB/var/lib/scripts\fR or \fB~/.local/state/scripts\fR) that every later \fBscripts update\fR honours, so the switch is not undone by the next sync. \fBenable\fR clears the marker.
+.PP
+Supported targets: \fBsystemd\fR, \fBshell\fR, \fBcron\fR, \fBapt\fR, \fBpacman\fR, \fBgit\fR, \fBall\fR. Shell and cron hooks are never installed by default.
 .TP
 .B prune
 Scans for and removes deprecated or orphaned utilities, man pages, and shell completions. (Alias: \fBclean\fR).

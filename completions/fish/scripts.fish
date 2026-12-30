@@ -23,6 +23,8 @@ complete -c scripts -l method -x -a "link copy" -d "Installation method (symlink
 
 # autoupdate subcommands
 complete -c scripts -f -n "__fish_seen_subcommand_from autoupdate" -a "status" -d "Check status of auto-update mechanisms"
+complete -c scripts -f -n "__fish_seen_subcommand_from autoupdate" -a "run" -d "Gated sync used by every automatic mechanism"
+complete -c scripts -f -n "__fish_seen_subcommand_from autoupdate" -a "check" -d "Compare installed version with the newest tag"
 complete -c scripts -f -n "__fish_seen_subcommand_from autoupdate" -a "enable" -d "Enable auto-update mechanism"
 complete -c scripts -f -n "__fish_seen_subcommand_from autoupdate" -a "disable" -d "Disable auto-update mechanism"
 

@@ -12,6 +12,19 @@ VERSION="1.1.0"
 GITHUB_RAW="https://raw.githubusercontent.com/DanyaNADAMU/Scripts/main"
 GITHUB_RAW_RESOLVED=""
 COMMIT_SHA=""
+# Pinning hook for the bootstrap path: 'main' is not an install source, so a
+# caller that installs unattended (the Ansible role) passes a release tag here
+# instead of letting the manager resolve whatever HEAD happens to be.
+SCRIPTS_REF="${SCRIPTS_REF:-}"
+
+# Scope-derived paths; set_scope_paths() overwrites them once a scope is known.
+NEED_SUDO=false
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/scripts"
+BIN_DIR=""
+MAN_DIR=""
+BASH_COMP_DIR=""
+ZSH_COMP_DIR=""
+FISH_COMP_DIR=""
 
 # Ensure standard user and system binary paths are present in PATH
 for _p in /usr/local/bin /usr/local/sbin "$HOME/.local/bin"; do
@@ -70,6 +83,11 @@ get_github_raw_url() {
     fi
     if [ "$IS_LOCAL_REPO" = true ]; then
         GITHUB_RAW_RESOLVED="$GITHUB_RAW"
+        echo "$GITHUB_RAW_RESOLVED"
+        return 0
+    fi
+    if [ -n "$SCRIPTS_REF" ]; then
+        GITHUB_RAW_RESOLVED="https://raw.githubusercontent.com/DanyaNADAMU/Scripts/$SCRIPTS_REF"
         echo "$GITHUB_RAW_RESOLVED"
         return 0
     fi
@@ -198,39 +216,45 @@ check_dependencies() {
         fi
 
         if ! command -v uv &>/dev/null; then
-            local installed_via_pacman=false
-            if command -v pacman &>/dev/null; then
-                log_info "Detected pacman. Attempting native package installation of 'uv'..."
-                if [ "$EUID" -eq 0 ]; then
-                    pacman -S --needed --noconfirm uv 2>/dev/null || true
-                else
-                    if [ "$auto_yes" = true ] || [ -t 0 ]; then
-                        sudo pacman -S --needed --noconfirm uv 2>/dev/null || true
-                    fi
-                fi
-                if command -v uv &>/dev/null; then
-                    installed_via_pacman=true
-                    log_ok "'uv' installed natively via pacman."
-                fi
-            fi
-
-            if [ "$installed_via_pacman" = false ]; then
-                log_info "Dependency 'uv' is missing (required for Python utilities). Installing automatically..."
-                local target_dir="$HOME/.local/bin"
-                if [ "$scope" = "system" ] || [ "$EUID" -eq 0 ]; then
-                    target_dir="/usr/local/bin"
-                fi
-                if curl -LsSf --connect-timeout 5 --max-time 30 https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$target_dir" sh; then
-                    export PATH="$target_dir:$PATH"
-                    if [ -x "$target_dir/uv" ] && [ "$target_dir" = "/usr/local/bin" ] && ([ "$scope" = "system" ] || [ "$EUID" -eq 0 ]); then
-                        ln -sf /usr/local/bin/uv /usr/bin/uv 2>/dev/null || true
-                        ln -sf /usr/local/bin/uvx /usr/bin/uvx 2>/dev/null || true
+            if [ "${SCRIPTS_NO_DEPS:-0}" = "1" ]; then
+                # The automatic path (hook, timer) may not install packages or
+                # run remote installers; it reports instead (STANDARDS §8).
+                log_warn "'uv' is missing; Python utilities need it. Install with: scripts doctor --fix"
+            else
+                local installed_via_pacman=false
+                if command -v pacman &>/dev/null; then
+                    log_info "Detected pacman. Attempting native package installation of 'uv'..."
+                    if [ "$EUID" -eq 0 ]; then
+                        pacman -S --needed --noconfirm uv 2>/dev/null || true
+                    else
+                        if [ "$auto_yes" = true ] || [ -t 0 ]; then
+                            sudo pacman -S --needed --noconfirm uv 2>/dev/null || true
+                        fi
                     fi
                     if command -v uv &>/dev/null; then
-                        log_ok "'uv' installed successfully into $target_dir."
+                        installed_via_pacman=true
+                        log_ok "'uv' installed natively via pacman."
                     fi
-                else
-                    log_warn "uv auto-install failed. Python utilities may require uv to run."
+                fi
+
+                if [ "$installed_via_pacman" = false ]; then
+                    log_info "Dependency 'uv' is missing (required for Python utilities). Installing automatically..."
+                    local target_dir="$HOME/.local/bin"
+                    if [ "$scope" = "system" ] || [ "$EUID" -eq 0 ]; then
+                        target_dir="/usr/local/bin"
+                    fi
+                    if curl -LsSf --connect-timeout 5 --max-time 30 https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$target_dir" sh; then
+                        export PATH="$target_dir:$PATH"
+                        if [ -x "$target_dir/uv" ] && [ "$target_dir" = "/usr/local/bin" ] && ([ "$scope" = "system" ] || [ "$EUID" -eq 0 ]); then
+                            ln -sf /usr/local/bin/uv /usr/bin/uv 2>/dev/null || true
+                            ln -sf /usr/local/bin/uvx /usr/bin/uvx 2>/dev/null || true
+                        fi
+                        if command -v uv &>/dev/null; then
+                            log_ok "'uv' installed successfully into $target_dir."
+                        fi
+                    else
+                        log_warn "uv auto-install failed. Python utilities may require uv to run."
+                    fi
                 fi
             fi
         fi
@@ -479,6 +503,119 @@ get_target_home() {
 }
 
 # ------------------------------------------------------------------------------
+# Auto-Update Gate: opt-out marker, shared stamp, shared lock
+#
+# Every automatic mechanism goes through this gate before it syncs. Without it
+# the apt hook and the daily timer each keep their own stamp, so one scope could
+# be rewritten twice inside a day or by two writers at once (STANDARDS §8).
+# ------------------------------------------------------------------------------
+AUTOUPDATE_MARKER="autoupdate.disabled"
+AUTOUPDATE_STAMP="last_autoupdate"
+AUTOUPDATE_CHECK_STAMP="last_version_check"
+AUTOUPDATE_LOCK="autoupdate.lock"
+AUTOUPDATE_INTERVAL="${SCRIPTS_AUTOUPDATE_INTERVAL:-86400}"
+
+autoupdate_marker_path() { echo "${STATE_DIR:-/var/lib/scripts}/${AUTOUPDATE_MARKER}"; }
+
+autoupdate_is_disabled() { [ -f "$(autoupdate_marker_path)" ]; }
+
+# A durable opt-out: cmd_sync honours this, so 'disable' is not undone by the
+# next update run.
+autoupdate_write_marker() {
+    local marker
+    marker="$(autoupdate_marker_path)"
+    ensure_write_access "$STATE_DIR"
+    if [ "$NEED_SUDO" = true ] && [ "$EUID" -ne 0 ]; then
+        sudo mkdir -p "$STATE_DIR" 2>/dev/null || true
+        printf 'disabled at %s by %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "${USER:-unknown}" \
+            | sudo tee "$marker" >/dev/null
+    else
+        mkdir -p "$STATE_DIR" 2>/dev/null || true
+        printf 'disabled at %s by %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "${USER:-unknown}" \
+            > "$marker"
+    fi
+}
+
+autoupdate_clear_marker() {
+    local marker
+    marker="$(autoupdate_marker_path)"
+    if [ -f "$marker" ]; then
+        if [ "$NEED_SUDO" = true ] && [ "$EUID" -ne 0 ]; then
+            sudo rm -f "$marker"
+        else
+            rm -f "$marker"
+        fi
+    fi
+}
+
+# True when the installed manager belongs to the package manager, i.e. every
+# write from this process would fork ownership of a package-owned file.
+manager_is_package_owned() {
+    local target="${1:-${BIN_DIR:-}/scripts}"
+    command -v pacman >/dev/null 2>&1 || return 1
+    [ -n "$target" ] && [ -e "$target" ] || return 1
+    [ -L "$target" ] && return 1
+    pacman -Qo "$target" >/dev/null 2>&1
+}
+
+# Open the gate for a real sync. Returns 1 when the caller must stay silent:
+# owner opted out, another mechanism is inside the window, or a writer holds
+# the lock. A refusal is a normal outcome, not an error.
+autoupdate_gate_open() {
+    local stamp_name="${1:-$AUTOUPDATE_STAMP}"
+
+    if autoupdate_is_disabled; then
+        return 1
+    fi
+
+    ensure_write_access "$STATE_DIR"
+
+    local stamp="$STATE_DIR/$stamp_name"
+    local now prev
+    now="$(date +%s)"
+    prev=0
+    [ -f "$stamp" ] && prev="$(stat -c %Y "$stamp" 2>/dev/null || echo 0)"
+    if [ $((now - prev)) -lt "$AUTOUPDATE_INTERVAL" ]; then
+        return 1
+    fi
+
+    if command -v flock >/dev/null 2>&1; then
+        exec 8>"$STATE_DIR/$AUTOUPDATE_LOCK" 2>/dev/null || return 1
+        if ! flock -n 8 2>/dev/null; then
+            exec 8>&-
+            return 1
+        fi
+    fi
+
+    touch "$stamp" 2>/dev/null || true
+    return 0
+}
+
+# The caller's shell decides how a directory is added to PATH; the manager is
+# often printed for a fish user and 'export' would simply not work there.
+path_hint() {
+    local dir="$1"
+    case "${SHELL:-}" in
+        *fish) echo "fish_add_path $dir" ;;
+        *)     echo "export PATH=\"$dir:\$PATH\"" ;;
+    esac
+}
+
+# Which scope the caller actually owns: an existing installation decides, not
+# the effective uid (root in a container owns nothing in /usr/local/bin).
+default_scope() {
+    if [ -f "$HOME/.local/bin/scripts" ]; then
+        echo "user"
+    elif [ -f "/usr/local/bin/scripts" ]; then
+        echo "system"
+    elif [ "$EUID" -eq 0 ]; then
+        echo "system"
+    else
+        echo "user"
+    fi
+}
+
+# ------------------------------------------------------------------------------
 # Auto-Update Hook Management
 # ------------------------------------------------------------------------------
 
@@ -502,8 +639,8 @@ install_apt_hook() {
                 $cmd_prefix cp -f "$tmp_hook" "$target"
             else
                 $cmd_prefix tee "$target" >/dev/null << 'EOF'
-// Automated update hook for nada.mu personal utilities
-APT::Update::Post-Invoke { "if [ -x /usr/local/bin/scripts ]; then ( /usr/local/bin/scripts autoupdate apt >/dev/null 2>&1 & ); fi"; };
+// Gated background update for the nada.mu utilities manager (24h, non-blocking).
+APT::Update::Post-Invoke { "if [ -x /usr/local/bin/scripts ]; then ( /usr/local/bin/scripts autoupdate run --scope system >/dev/null 2>&1 & ); fi"; };
 EOF
             fi
             rm -f "$tmp_hook"
@@ -559,14 +696,15 @@ install_pacman_hook() {
         else
             $cmd_prefix tee "$target" >/dev/null << 'EOF'
 [Trigger]
+Operation = Install
 Operation = Upgrade
 Type = Package
-Target = *
+Target = scripts-git
 
 [Action]
-Description = Checking updates for nada.mu scripts ecosystem...
+Description = Checking for a newer nada.mu scripts release...
 When = PostTransaction
-Exec = /usr/bin/bash -c "if [ -x /usr/local/bin/scripts ]; then ( /usr/local/bin/scripts autoupdate pacman >/dev/null 2>&1 & ); elif [ -x /usr/bin/scripts ]; then ( /usr/bin/scripts autoupdate pacman >/dev/null 2>&1 & ); fi"
+Exec = /usr/bin/bash -c "if [ -x /usr/local/bin/scripts ]; then /usr/local/bin/scripts autoupdate check --quiet; elif [ -x /usr/bin/scripts ]; then /usr/bin/scripts autoupdate check --quiet; fi"
 EOF
         fi
         rm -f "$tmp_hook"
@@ -609,7 +747,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/scripts update --scope system -y
+ExecStart=/usr/local/bin/scripts autoupdate run --scope system
 StandardOutput=journal
 StandardError=journal
 EOF
@@ -649,7 +787,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=${target_home}/.local/bin/scripts update -y
+ExecStart=${target_home}/.local/bin/scripts autoupdate run --scope user
 StandardOutput=journal
 StandardError=journal
 EOF
@@ -741,7 +879,7 @@ if [ -t 1 ] && [ -x "$HOME/.local/bin/scripts" ]; then
     if [ $((_scripts_now - _scripts_prev)) -ge 86400 ]; then
         mkdir -p "$HOME/.local/state/scripts" 2>/dev/null || true
         touch "$_scripts_last" 2>/dev/null || true
-        ( "$HOME/.local/bin/scripts" update -y >/dev/null 2>&1 & ) 2>/dev/null || true
+        ( "$HOME/.local/bin/scripts" autoupdate run --scope user >/dev/null 2>&1 & ) 2>/dev/null || true
     fi
     unset _scripts_last _scripts_now _scripts_prev
 fi
@@ -778,7 +916,7 @@ if status is-interactive; and test -x "$HOME/.local/bin/scripts"
     if test (math "$_scripts_now - $_scripts_prev") -ge 86400
         mkdir -p "$HOME/.local/state/scripts" 2>/dev/null
         touch "$_scripts_last" 2>/dev/null
-        "$HOME/.local/bin/scripts" update -y >/dev/null 2>&1 &
+        "$HOME/.local/bin/scripts" autoupdate run --scope user >/dev/null 2>&1 &
     end
 end
 # <<< nada.mu scripts autoupdate <<<
@@ -835,7 +973,7 @@ install_cron_hook() {
 #!/bin/sh
 # Automated daily update for nada.mu personal utilities
 if [ -x /usr/local/bin/scripts ]; then
-    /usr/local/bin/scripts update --scope system -y >/dev/null 2>&1
+    /usr/local/bin/scripts autoupdate run --scope system >/dev/null 2>&1
 fi
 EOF
         $cmd_prefix chmod 755 "/etc/cron.daily/scripts-update"
@@ -853,7 +991,7 @@ EOF
         current_cron="$($crontab_cmd -l 2>/dev/null || true)"
         local filtered_cron
         filtered_cron="$(echo "$current_cron" | grep -v "$CRON_TAG" || true)"
-        local new_entry="0 3 * * * ${target_home}/.local/bin/scripts update -y >/dev/null 2>&1 $CRON_TAG"
+        local new_entry="0 3 * * * ${target_home}/.local/bin/scripts autoupdate run --scope user >/dev/null 2>&1 $CRON_TAG"
         if [ -n "$(echo "$filtered_cron" | tr -d '[:space:]')" ]; then
             printf "%s\n%s\n" "$filtered_cron" "$new_entry" | $crontab_cmd -
         else
@@ -907,9 +1045,12 @@ install_git_hook() {
         log_err "Git hook can only be enabled inside a local git clone of scripts."
         return 1
     fi
-    local git_dir="$REPO_DIR/.git"
-    if [ ! -d "$git_dir" ]; then
-        log_err ".git directory not found in $REPO_DIR"
+    # In a git worktree '.git' is a file pointing at the real git dir, so ask git
+    # instead of testing for a directory.
+    local git_dir
+    git_dir="$(git -C "$REPO_DIR" rev-parse --absolute-git-dir 2>/dev/null || true)"
+    if [ -z "$git_dir" ]; then
+        log_err "Not a git repository: $REPO_DIR"
         return 1
     fi
     mkdir -p "$REPO_DIR/.githooks"
@@ -934,11 +1075,41 @@ uninstall_git_hook() {
         log_err "Git hook can only be disabled inside a local git clone of scripts."
         return 1
     fi
-    if [ -f "$REPO_DIR/.githooks/post-merge" ]; then
-        chmod -x "$REPO_DIR/.githooks/post-merge" 2>/dev/null || rm -f "$REPO_DIR/.githooks/post-merge"
-        log_ok "Git post-merge hook disabled."
+    # Unset the pointer instead of chmod-ing a tracked file: the hook itself is
+    # part of the repository and must keep its executable bit.
+    if git -C "$REPO_DIR" config --get core.hooksPath >/dev/null 2>&1; then
+        git -C "$REPO_DIR" config --unset core.hooksPath 2>/dev/null || true
+        log_ok "Git post-merge hook disabled (core.hooksPath unset)."
     else
         log_info "Git post-merge hook is already disabled."
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Default mechanism set (STANDARDS §8)
+#
+# System scope: apt Post-Invoke (Debian) + systemd system timer.
+# Package mode: nothing to install — the packaged ALPM hook is check-only.
+# User scope: systemd user timer. Shell and cron hooks are opt-in only.
+# ------------------------------------------------------------------------------
+ensure_default_autoupdate() {
+    local scope="${1:-user}"
+
+    if autoupdate_is_disabled; then
+        log_ok "Updater: disabled by owner (marker: $(autoupdate_marker_path))."
+        return 0
+    fi
+
+    if [ "$scope" = "system" ] && manager_is_package_owned "/usr/bin/scripts"; then
+        log_ok "Updater: package-managed, check-only ALPM hook (no files are rewritten)."
+        return 0
+    fi
+
+    if [ "$scope" = "system" ]; then
+        install_apt_hook
+        install_systemd_hook "system"
+    else
+        install_systemd_hook "user"
     fi
 }
 
@@ -1059,9 +1230,19 @@ cmd_sync() {
         method="copy"
     fi
 
-    check_dependencies "$category" "$auto_yes" "$scope"
-
     set_scope_paths "$scope"
+
+    # Package-owned files have exactly one owner: the package manager.
+    # Overwriting them from the network forks ownership and makes the next
+    # 'pacman -Syu' fight the on-disk state (STANDARDS §9).
+    if manager_is_package_owned "$BIN_DIR/scripts"; then
+        log_err "'$BIN_DIR/scripts' is owned by the package manager; refusing to overwrite it."
+        log_info "Update with: sudo pacman -Syu    (AUR: paru -Syu scripts-git)"
+        log_info "For a live working tree use user scope: scripts update --scope user"
+        exit 1
+    fi
+
+    check_dependencies "$category" "$auto_yes" "$scope"
 
     if [ "$NEED_SUDO" = true ] && [ "$EUID" -ne 0 ]; then
         log_info "System scope requested. Sudo privileges will be used."
@@ -1245,6 +1426,11 @@ cmd_sync() {
         fi
     done
 
+    # The updater is the one component allowed to run without a fresh decision
+    # (STANDARDS §8). It is installed by default; the marker written by
+    # 'scripts autoupdate disable' is honoured here, so the opt-out survives.
+    ensure_default_autoupdate "$scope"
+
     # Fix ownership if running under sudo for user scope
     if [ "$scope" = "user" ] && [ -n "${SUDO_USER:-}" ] && [ "$EUID" -eq 0 ]; then
         local user_grp
@@ -1261,18 +1447,9 @@ cmd_sync() {
     rm -f "$current_manifest"
     cleanup_source
 
-    # Install APT hook if system scope and APT is present
-    if [ "$scope" = "system" ] && [ -d "/etc/apt/apt.conf.d" ]; then
-        install_apt_hook
-    fi
-
-    # Install Pacman hook if system scope and pacman is present
-    if [ "$scope" = "system" ] && ([ -d "/etc/pacman.d" ] || command -v pacman >/dev/null 2>&1); then
-        install_pacman_hook
-    fi
-
-    # Configure git hooks in local repository clones
-    if [ "$IS_LOCAL_REPO" = true ]; then
+    # Configure git hooks in local repository clones, unless the owner switched
+    # the updater off.
+    if [ "$IS_LOCAL_REPO" = true ] && ! autoupdate_is_disabled; then
         git -C "$REPO_DIR" config core.hooksPath .githooks 2>/dev/null || true
         [ -f "$REPO_DIR/.githooks/post-merge" ] && chmod +x "$REPO_DIR/.githooks/post-merge" 2>/dev/null || true
     fi
@@ -1288,21 +1465,10 @@ cmd_sync() {
 
     if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
         log_warn "$BIN_DIR is NOT currently in your PATH environment variable."
-        echo "  Add it to your shell profile (~/.zshrc or ~/.bashrc):"
-        echo "    export PATH=\"$BIN_DIR:\$PATH\""
+        echo "  Add it in your shell profile, in the dialect of that shell:"
+        echo "    $(path_hint "$BIN_DIR")"
     else
         log_ok "PATH check passed ($BIN_DIR is active)."
-    fi
-
-    if [ "$scope" = "system" ] && [ -f "/etc/apt/apt.conf.d/99scripts" ]; then
-        log_ok "APT hook: Auto-update enabled (/etc/apt/apt.conf.d/99scripts)."
-    fi
-    if [ "$scope" = "system" ]; then
-        if [ -f "/usr/share/libalpm/hooks/99scripts.hook" ]; then
-            log_ok "Pacman hook: Auto-update enabled (/usr/share/libalpm/hooks/99scripts.hook)."
-        elif [ -f "/etc/pacman.d/hooks/99scripts.hook" ]; then
-            log_ok "Pacman hook: Auto-update enabled (/etc/pacman.d/hooks/99scripts.hook)."
-        fi
     fi
 
     if [ "$scope" = "user" ]; then
@@ -1650,46 +1816,123 @@ cmd_autoupdate() {
     [ $# -gt 0 ] && shift || true
 
     case "$subcmd" in
-        apt|pacman)
-            # Internal hook invoked by APT Post-Invoke or Pacman PostTransaction (silent background execution)
-            local mgr="$subcmd"
-            local stamp_file="/var/lib/scripts/last_${mgr}_update"
+        run|apt|pacman)
+            # The single gated entry point for every automatic mechanism. The
+            # legacy 'apt'/'pacman' names are kept for hooks installed by an
+            # older version; both mean "sync the system scope, gated".
+            local scope=""
             local log_file="/var/log/scripts-autoupdate.log"
-            local lock_file="/run/lock/scripts-${mgr}.lock"
-            local now
-            now="$(date +%s)"
+            while [[ $# -gt 0 ]]; do
+                case "$1" in
+                    --scope) scope="$2"; shift 2 ;;
+                    --quiet|-q) shift ;;
+                    *) shift ;;
+                esac
+            done
+            if [ -z "$scope" ]; then
+                if [ "$EUID" -eq 0 ]; then scope="system"; else scope="user"; fi
+            fi
+            set_scope_paths "$scope"
 
-            if [ -f "$stamp_file" ]; then
-                local last
-                last="$(stat -c %Y "$stamp_file" 2>/dev/null || echo 0)"
-                # 24 hours rate-limit (86400 seconds)
-                if [ $((now - last)) -lt 86400 ]; then
-                    exit 0
-                fi
+            # Refusals are normal: owner opted out, inside the 24 h window, or
+            # another writer holds the lock.
+            autoupdate_gate_open || exit 0
+
+            # The automatic path may not install dependencies (STANDARDS §8).
+            export SCRIPTS_NO_DEPS=1
+
+            if [ "$scope" = "system" ]; then
+                mkdir -p "$(dirname "$log_file")" 2>/dev/null || true
+                {
+                    echo "=== [$(date -u '+%Y-%m-%dT%H:%M:%SZ')] gated autoupdate (system) ==="
+                    cmd_sync --scope system -y
+                } >> "$log_file" 2>&1 || true
+            else
+                cmd_sync --scope user -y
+            fi
+            exit 0
+            ;;
+        check)
+            # Check-only mode: compare the installed version with the newest
+            # release tag and write nothing. Used where the installed files
+            # belong to the package manager (STANDARDS §8, D4).
+            local quiet=false
+            while [[ $# -gt 0 ]]; do
+                case "$1" in
+                    --quiet|-q) quiet=true; shift ;;
+                    *) shift ;;
+                esac
+            done
+
+            local scope_stat="${SCRIPTS_SCOPE:-system}"
+            if [ "$scope_stat" = "system" ]; then
+                STATE_DIR="${STATE_DIR:-/var/lib/scripts}"
+            else
+                STATE_DIR="${STATE_DIR:-$HOME/.local/state/scripts}"
             fi
 
-            mkdir -p "/var/lib/scripts" 2>/dev/null || true
-            touch "$stamp_file" 2>/dev/null || true
+            if autoupdate_is_disabled; then
+                exit 0
+            fi
+            autoupdate_gate_open "$AUTOUPDATE_CHECK_STAMP" || exit 0
 
-            # Non-blocking lock to avoid overlapping runs
-            if command -v flock >/dev/null 2>&1; then
-                exec 9>"$lock_file" 2>/dev/null || true
-                if ! flock -n 9 2>/dev/null; then
-                    exit 0
-                fi
+            local latest=""
+            latest="$(curl -fsSL --connect-timeout 3 --max-time 8 \
+                -H 'Accept: application/vnd.github+json' \
+                "https://api.github.com/repos/DanyaNADAMU/Scripts/tags" 2>/dev/null \
+                | grep -o '"name"[[:space:]]*:[[:space:]]*"[^"]*"' \
+                | head -n 1 | cut -d'"' -f4 || true)"
+            [ -z "$latest" ] && exit 0
+            latest="${latest#v}"
+            [ -z "$latest" ] && exit 0
+            [ "$latest" = "$VERSION" ] && exit 0
+
+            # GNU sort -V: the supported platforms are Linux only (STANDARDS §7).
+            if [ "$(printf '%s\n%s\n' "$VERSION" "$latest" | sort -V | tail -n 1)" != "$latest" ]; then
+                exit 0
             fi
 
-            mkdir -p "$(dirname "$log_file")" 2>/dev/null || true
-            {
-                echo "=== [$(date -u '+%Y-%m-%dT%H:%M:%SZ')] ${mgr^^} Auto-Update Triggered ==="
-                cmd_sync --scope system -y
-            } >> "$log_file" 2>&1 || true
+            local msg="scripts $latest is available (installed $VERSION). Update with: sudo pacman -Syu"
+            if command -v logger >/dev/null 2>&1; then
+                logger -t scripts "$msg" 2>/dev/null || true
+            fi
+            if [ "$quiet" = false ]; then
+                echo "$msg"
+            fi
+            if command -v notify-send >/dev/null 2>&1; then
+                notify-send "scripts: update available" "$msg" 2>/dev/null || true
+            fi
             exit 0
             ;;
         status)
+            local status_scope="${SCRIPTS_SCOPE:-}"
+            while [[ $# -gt 0 ]]; do
+                case "$1" in
+                    --scope) status_scope="$2"; shift 2 ;;
+                    *) shift ;;
+                esac
+            done
+            if [ -z "$status_scope" ]; then
+                status_scope="$(default_scope)"
+            fi
+            set_scope_paths "$status_scope"
+
             log_head "Automated Update Mechanisms Status"
             printf "  \033[1m%-12s %-8s %-12s %s\033[0m\n" "MECHANISM" "SCOPE" "STATUS" "DETAILS"
             printf "  %-12s %-8s %-12s %s\n" "---------" "-----" "------" "-------"
+
+            local marker_stat="Active"
+            local marker_detail="updates permitted ($(autoupdate_marker_path))"
+            if autoupdate_is_disabled; then
+                marker_stat="Disabled"
+                marker_detail="opt-out marker present ($(autoupdate_marker_path))"
+            fi
+            printf "  %-12s %-8s %-12s %s\n" "marker" "$status_scope" "$marker_stat" "$marker_detail"
+
+            if manager_is_package_owned "$BIN_DIR/scripts"; then
+                printf "  %-12s %-8s %-12s %s\n" "package" "$status_scope" "Check-only" \
+                    "files owned by pacman; update with paru -Syu"
+            fi
 
             local target_home
             target_home="$(get_target_home)"
@@ -1835,12 +2078,11 @@ cmd_autoupdate() {
 
             local scope="$explicit_scope"
             if [ -z "$scope" ]; then
-                if [ "$EUID" -eq 0 ]; then
-                    scope="system"
-                else
-                    scope="user"
-                fi
+                scope="$(default_scope)"
             fi
+            set_scope_paths "$scope"
+            autoupdate_clear_marker
+            autoupdate_clear_marker
 
             case "$target" in
                 systemd)
@@ -1882,7 +2124,7 @@ cmd_autoupdate() {
                         log_ok "Pacman hook is already active via system package (/usr/share/libalpm/hooks/99scripts.hook)."
                     else
                         install_pacman_hook
-                        log_ok "Pacman auto-update hook enabled at /etc/pacman.d/hooks/99scripts.hook."
+                        log_ok "Pacman check-only hook enabled at /etc/pacman.d/hooks/99scripts.hook."
                     fi
                     ;;
                 git)
@@ -1939,12 +2181,9 @@ cmd_autoupdate() {
 
             local scope="$explicit_scope"
             if [ -z "$scope" ]; then
-                if [ "$EUID" -eq 0 ]; then
-                    scope="system"
-                else
-                    scope="user"
-                fi
+                scope="$(default_scope)"
             fi
+            set_scope_paths "$scope"
 
             case "$target" in
                 systemd)
@@ -2006,6 +2245,10 @@ cmd_autoupdate() {
                             uninstall_git_hook || true
                         fi
                     fi
+                    if [ "$target" = "all" ]; then
+                        autoupdate_write_marker
+                        log_ok "Opt-out marker written: $(autoupdate_marker_path) (survives later updates)."
+                    fi
                     log_ok "All autoupdate mechanisms disabled for scope '$scope'."
                     ;;
                 *)
@@ -2015,26 +2258,39 @@ cmd_autoupdate() {
             esac
             ;;
         -h|--help|help)
-            echo "Usage: scripts autoupdate [status|enable|disable] [systemd|shell|cron|apt|pacman|git|all] [--scope user|system]"
-            echo ""
-            echo "Manage automated update mechanisms across the ecosystem."
-            echo ""
-            echo "Targets:"
-            echo "  systemd      Systemd update timer (user or system scope)"
-            echo "  shell        Interactive shell startup hook (24h silent background in ~/.bashrc, ~/.zshrc, ~/.config/fish/config.fish)"
-            echo "  cron         Daily cron job (user crontab or /etc/cron.daily)"
-            echo "  apt          APT package manager hook (/etc/apt/apt.conf.d/99scripts)"
-            echo "  pacman       Pacman / ALPM package manager hook (/etc/pacman.d/hooks/99scripts.hook)"
-            echo "  git          Git post-merge hook for local repository clones"
-            echo "  all          Enable or disable all mechanisms for the specified scope"
-            echo ""
-            echo "Options:"
-            echo "  --scope SCOPE  Target scope: 'user' or 'system'"
+            cat << 'EOF'
+Usage: scripts autoupdate [COMMAND] [TARGET] [--scope user|system]
+
+Manage the package updater: the only component allowed to run without a fresh
+decision (docs/STANDARDS.md §8). It is installed by default; 'disable' writes a
+marker that later 'scripts update' runs honour.
+
+Commands:
+  status               Show every mechanism, the opt-out marker and package ownership
+  run                  Perform one gated sync (used by every mechanism; not for humans)
+  check                Compare the installed version with the newest tag; write nothing
+  enable [TARGET]      Enable a mechanism and clear the opt-out marker
+  disable [TARGET]     Disable a mechanism; 'disable' or 'disable all' also writes the marker
+
+Targets:
+  systemd              systemd update timer (user or system scope)
+  shell                interactive shell startup hook (~/.bashrc, ~/.zshrc, ~/.config/fish/config.fish)
+  cron                 daily cron job (user crontab or /etc/cron.daily)
+  apt                  APT hook (/etc/apt/apt.conf.d/99scripts)
+  pacman               ALPM hook (/etc/pacman.d/hooks/99scripts.hook, check-only when packaged)
+  git                  git post-merge hook for local repository clones
+  all                  every mechanism for the specified scope (default)
+
+Options:
+  --scope SCOPE        Target scope: 'user' or 'system'
+  -q, --quiet          'check': do not print the result, only journal/notify
+  -h, --help           Show this help
+EOF
             exit 0
             ;;
         *)
             log_err "Unknown action: '$subcmd'"
-            echo "Usage: scripts autoupdate [status|enable|disable] [systemd|shell|cron|apt|git|all] [--scope user|system]"
+            echo "Usage: scripts autoupdate [status|run|check|enable|disable] [TARGET] [--scope user|system]" >&2
             exit 1
             ;;
     esac
@@ -2375,8 +2631,8 @@ cmd_doctor() {
         echo -e "    [\033[1;32m✓\033[0m] Target BIN_DIR is active in \$PATH ($BIN_DIR)"
     else
         echo -e "    [\033[1;31m✗\033[0m] Target BIN_DIR is NOT in \$PATH ($BIN_DIR)"
-        echo "        Add to your shell profile (~/.zshrc or ~/.bashrc):"
-        echo "        export PATH=\"$BIN_DIR:\$PATH\""
+        echo "        Add it in the profile of your shell:"
+        echo "        $(path_hint "$BIN_DIR")"
     fi
 
     [ -d "$BASH_COMP_DIR" ] && echo -e "    [\033[1;32m✓\033[0m] Bash completion directory exists ($BASH_COMP_DIR)" || echo -e "    [\033[1;33m!\033[0m] Bash completion directory not created yet"
@@ -2511,7 +2767,7 @@ Commands:
   doctor       Inspect dependencies, optional tools, and environment health
   pkgbuild     Build native Arch/CachyOS package (.pkg.tar.zst) via makepkg
   prune        Remove deprecated or orphaned utilities (alias: clean)
-  autoupdate   Manage automated updates (systemd, shell, cron, apt, pacman, git)
+  autoupdate   Manage the package updater (status, run, check, enable, disable)
   nautilus     Manage GNOME Nautilus context menu scripts (install, list, uninstall)
   uninstall    Remove installed utilities, man pages, and completions
   help         Display this help message
@@ -2534,9 +2790,11 @@ Examples:
   scripts prune                           # Scan and clean up orphaned utilities
   scripts uninstall media                 # Remove specific utility
   scripts autoupdate status               # View automated update status across all mechanisms
+  scripts autoupdate check                # Compare installed version with the newest tag
+  scripts autoupdate disable              # Switch the updater off for good (persistent marker)
   scripts autoupdate enable systemd       # Enable systemd update timer
   scripts autoupdate enable shell         # Enable terminal startup background sync
-  scripts autoupdate enable all           # Enable recommended auto-update suite
+  scripts autoupdate enable all           # Enable the full auto-update suite
   scripts list                            # View available tools and statuses
 EOF
 }

@@ -33,7 +33,15 @@ MODE="auto"
 WITH_OPTDEPENDS=false
 FORWARD_ARGS=()
 
+EXPECT_REF=false
 for arg in "$@"; do
+    # '--ref <tag>' takes a value: consume it here instead of forwarding it as a
+    # manager argument.
+    if [ "$EXPECT_REF" = true ]; then
+        SCRIPTS_REF="$arg"
+        EXPECT_REF=false
+        continue
+    fi
     case "$arg" in
         --native|--makepkg|--pacman)
             MODE="native"
@@ -44,6 +52,9 @@ for arg in "$@"; do
         --with-optdepends)
             WITH_OPTDEPENDS=true
             ;;
+        --ref)
+            EXPECT_REF=true
+            ;;
         -h|--help|help)
             echo "Usage: ./install.sh [options]"
             echo ""
@@ -53,6 +64,7 @@ for arg in "$@"; do
             echo "  --native, --makepkg    Build and install as native Arch/CachyOS package (makepkg -si)"
             echo "  --user                 Install into ~/.local/bin without root privileges"
             echo "  --with-optdepends      Install optional dependencies via pacman on Arch/CachyOS"
+            echo "  --ref <tag|sha>        Install from a pinned release instead of the moving 'main' branch"
             echo "  --category <cat>       Filter utilities: all, server, desktop, media"
             echo "  --scope <scope>        Target directory scope: user or system"
             echo "  -y, --yes              Assume yes to all prompts"
@@ -64,6 +76,11 @@ for arg in "$@"; do
             ;;
     esac
 done
+
+if [ "$EXPECT_REF" = true ]; then
+    echo "Error: --ref requires a tag or commit." >&2
+    exit 1
+fi
 
 # Optional dependencies for Arch / CachyOS
 install_arch_optdepends() {
@@ -148,11 +165,18 @@ if [ -n "$SELF_DIR" ] && [ -f "$SELF_DIR/scripts" ]; then
 fi
 
 # Remote bootstrap mode (e.g. curl -fsSL .../install.sh | bash)
+# 'main' is not an install source (docs/STANDARDS.md §9): unattended callers
+# pass --ref <tag> or SCRIPTS_REF, interactive ones get the current HEAD.
 GITHUB_RAW="https://raw.githubusercontent.com/DanyaNADAMU/Scripts/main"
-COMMIT_SHA="$(curl -fsSL --connect-timeout 2 --max-time 4 "https://api.github.com/repos/DanyaNADAMU/Scripts/commits/main" 2>/dev/null | grep '"sha"' | head -n 1 | cut -d'"' -f4 || echo "")"
-if [ -n "$COMMIT_SHA" ]; then
-    GITHUB_RAW="https://raw.githubusercontent.com/DanyaNADAMU/Scripts/$COMMIT_SHA"
+if [ -n "${SCRIPTS_REF:-}" ]; then
+    GITHUB_RAW="https://raw.githubusercontent.com/DanyaNADAMU/Scripts/$SCRIPTS_REF"
+else
+    COMMIT_SHA="$(curl -fsSL --connect-timeout 2 --max-time 4 "https://api.github.com/repos/DanyaNADAMU/Scripts/commits/main" 2>/dev/null | grep '"sha"' | head -n 1 | cut -d'"' -f4 || echo "")"
+    if [ -n "$COMMIT_SHA" ]; then
+        GITHUB_RAW="https://raw.githubusercontent.com/DanyaNADAMU/Scripts/$COMMIT_SHA"
+    fi
 fi
+export SCRIPTS_REF
 
 TMP_SCRIPTS="$(mktemp -t scripts-bootstrap.XXXXXX)"
 cleanup() {

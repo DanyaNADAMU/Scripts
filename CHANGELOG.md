@@ -1,13 +1,16 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+A release section is written before the tag is created; a tag without a section
+is a release without a description.
 
 ## [Unreleased]
 
 ### Added
+
 - **`rclone-crypt-mirror`**: one-way mirror of a cloud tree into a local
   directory that decrypts every `crypt` remote configured inside it and copies
   everything else verbatim. No manifest and no state file: `rclone.conf` is the
@@ -29,3 +32,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   guards; integration tests drive a real `rclone` binary against `local` plus
   `crypt` fixtures in a temporary directory, offline, including the wrong-key,
   missing-folder, lifecycle, locking and signal paths.
+- `docs/{en,ru}/policy.md`: supported platforms, the updater exception and the
+  durable opt-out, in both languages.
+- `docs/STANDARDS.md` §6–§9: shell portability contract, supported platforms,
+  invocation policy, release and distribution rules.
+- `scripts autoupdate run`: the single gate (opt-out marker → shared 24 h stamp
+  → shared lock) every automatic mechanism now calls.
+- `scripts autoupdate check`: compare the installed version with the newest
+  release tag, report it, write nothing. Used by the ALPM hook on Arch, where
+  the installed files belong to `pacman`.
+- `scripts autoupdate disable` writes a persistent opt-out marker
+  (`/var/lib/scripts` or `~/.local/state/scripts`) that later
+  `scripts update` runs honour.
+- Package ownership guard: `scripts update` refuses to overwrite a file owned by
+  the package manager and names `paru -Syu` instead.
+- `install.sh --ref <tag|sha>` and `SCRIPTS_REF`: an unattended bootstrap can
+  name the release it installs instead of resolving the moving `main` branch.
+
+### Changed
+
+- The updater is installed by default: `apt` hook + systemd system timer for a
+  system install on Debian, systemd user timer for a user install, check-only
+  ALPM hook for the Arch package.
+- All mechanisms share one 24 h stamp and one lock; previously the apt hook and
+  the daily timer could each sync within the same day.
+- The ALPM hook narrows from `Target = *` on every upgrade to the
+  `scripts-git` package and calls `autoupdate check --quiet`.
+- `scripts check_dependencies` no longer installs `uv` from the automatic path;
+  the background hook reports instead. `scripts doctor --fix` still installs.
+- `uv` is an optional dependency of the Arch package; `pkgver` derives from the
+  release tag.
+
+### Fixed
+
+- README no longer claims macOS support, `sh` flag completion, or SHA-256
+  verification of downloads.
+- Shell-specific guidance (`PATH`, startup hooks) is printed in the dialect of
+  the caller's `$SHELL`.
+- `scripts autoupdate disable` no longer chmods the tracked
+  `.githooks/post-merge`; it unsets `core.hooksPath` instead.
