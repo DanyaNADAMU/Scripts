@@ -9,22 +9,36 @@ is a release without a description.
 
 ## [Unreleased]
 
-### Changed
-- **The packaging files declare their own licence (`0BSD`).** `PKGBUILD` now
-  carries `SPDX-License-Identifier: 0BSD` with a comment separating it from the
-  upstream `MIT` in `license=()`, because Arch Linux RFC 0040/0052 licenses the
-  packaging sources, not the packaged software. No behaviour changes.
+## [v1.2.2] - 2026-12-30
+
+### Fixed
+
+- The stable `packaging/aur/scripts` package could not build: it installs
+  `LICENSE` into `/usr/share/licenses`, and `v1.2.1` was tagged before the file
+  existed. The recipe still described a tag that could not satisfy it. CI now
+  builds that tree instead of only the root `PKGBUILD`, and rejects a recipe
+  whose `pkgver` leads the manager's `VERSION` (it may lag one release, since an
+  archive's `sha256` cannot exist before the tag).
 
 ### Added
 
 - `packaging/aur/`: a stable `scripts` package built from the release tag with a
   real `sha256`, and a generated `scripts-git` VCS package. `scripts` is what a
   laptop should install: `main` is not an install source, so the version and the
-  checksum move only with a tag. CI now fails if `scripts-git` drifts from the
-  root `PKGBUILD`, or if the stable package's `pkgver` does not match the
-  manager's `VERSION`.
+  checksum move only with a tag. CI fails if `scripts-git` drifts from the root
+  `PKGBUILD`.
 - `LICENSE`: the `PKGBUILD` declared MIT while the repository carried no licence
   file, which is not a licence.
+- `# SPDX-License-Identifier: 0BSD` in `hooks/pacman/99scripts.hook`: `package()`
+  installs that file, which makes it a packaging source under RFC 0040, not
+  software covered by the upstream licence.
+
+### Changed
+
+- **The packaging files declare their own licence (`0BSD`).** `PKGBUILD` now
+  carries `SPDX-License-Identifier: 0BSD` with a comment separating it from the
+  upstream `MIT` in `license=()`, because Arch Linux RFC 0040/0052 licenses the
+  packaging sources, not the packaged software. No behaviour changes.
 
 ## [v1.2.1] - 2026-12-30
 

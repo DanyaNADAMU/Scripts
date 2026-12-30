@@ -1,6 +1,6 @@
 pkgbase = scripts-git
 	pkgdesc = Unified manager and personal utilities ecosystem for nada.mu
-	pkgver = 1.2.1
+	pkgver = 1.2.2
 	pkgrel = 1
 	url = https://github.com/DanyaNADAMU/Scripts
 	arch = any
