@@ -389,3 +389,45 @@ def test_derived_mode_refuses_a_separate_watermark_key(home, fake_agent):
     with pytest.raises(RuntimeError) as exc:
         media.prepare_ssh_agent_signing()
     assert "watermark_key_name" in str(exc.value)
+
+
+# ------------------------------------------------------------------------------
+# CLI mirrors: a flag without its completion is an incomplete change
+# ------------------------------------------------------------------------------
+REPO = Path(__file__).resolve().parents[1]
+PUBLICATION_FLAGS = ("--cdn", "--cdn-url", "--no-latest", "--delete", "--dry-run")
+
+
+def test_completions_parse_in_their_own_shells():
+    import shutil
+    import subprocess
+
+    files = {
+        "bash": REPO / "completions" / "bash" / "media",
+        "zsh": REPO / "completions" / "zsh" / "_media",
+        "fish": REPO / "completions" / "fish" / "media.fish",
+    }
+    for shell, flag in (("bash", "-n"), ("zsh", "-n"), ("fish", "--no-execute")):
+        if shutil.which(shell) is None:
+            continue
+        result = subprocess.run([shell, flag, str(files[shell])], capture_output=True, text=True)
+        assert result.returncode == 0, f"{shell}: {result.stderr}"
+
+
+def test_publication_flags_are_completed_in_all_three_shells():
+    bash = (REPO / "completions" / "bash" / "media").read_text(encoding="utf-8")
+    zsh = (REPO / "completions" / "zsh" / "_media").read_text(encoding="utf-8")
+    fish = (REPO / "completions" / "fish" / "media.fish").read_text(encoding="utf-8")
+    for flag in PUBLICATION_FLAGS:
+        assert flag in bash, f"bash completion misses {flag}"
+        assert flag in zsh, f"zsh completion misses {flag}"
+        assert f"-l {flag[2:]}" in fish, f"fish completion misses {flag}"
+    for text in (bash, zsh, fish):
+        assert "publish" in text
+
+
+def test_man_page_documents_publication():
+    man = (REPO / "docs" / "man" / "man1" / "media.1").read_text(encoding="utf-8")
+    plain = man.replace("\\-", "-")
+    for token in (*PUBLICATION_FLAGS, "MEDIA_CDN", "MEDIA_CDN_URL", "publish"):
+        assert token in plain, f"man page misses {token}"
