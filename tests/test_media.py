@@ -327,7 +327,7 @@ def test_distinct_keys_cost_two_authorizations(home, fake_agent, monkeypatch):
 
     monkeypatch.setattr(media, "create_c2pa_session_signer_from_ssh_agent", fake_session_signer)
 
-    signer, secret, mode = media.prepare_ssh_agent_signing()
+    _signer, secret, mode = media.prepare_ssh_agent_signing()
 
     assert mode == "dual-prompt"
     assert calls == [WM_BLOB], "the watermark secret comes from the watermark key"
