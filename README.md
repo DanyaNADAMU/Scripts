@@ -21,11 +21,15 @@ scripts/
 │
 ├── docs/                    # Documentation & man pages
 │   ├── STANDARDS.md         # Engineering & documentation standards
+│   ├── en/                  # User-facing policy (English)
+│   ├── ru/                  # User-facing policy (Russian)
+│   ├── plans/               # Trajectory of multi-step changes
 │   └── man/man1/            # Troff Linux man pages (media.1, setup-user.1, keylight.1, scripts.1)
 │
 ├── completions/             # Shell tab-completions
 │   ├── bash/                # Bash completions
-│   └── zsh/                 # Zsh completions
+│   ├── zsh/                 # Zsh completions
+│   └── fish/                # Fish completions
 │
 ├── server/                  # Server-side administration & provisioning
 │   ├── setup_user.sh        # Linux user provisioning with rootless Podman
@@ -156,21 +160,47 @@ scripts list                 # View all declared utilities and installation stat
 scripts doctor               # Run comprehensive system and dependency diagnostics
 scripts pkgbuild             # Build native Arch/CachyOS package from local tree
 scripts autoupdate status    # Check status of automated update mechanisms across the system
-scripts autoupdate enable    # Enable auto-update (systemd, shell, cron, apt, pacman, git, all)
+scripts autoupdate run       # Perform a gated background sync (used by every mechanism)
+scripts autoupdate check     # Compare the installed version with the newest tag, write nothing
+scripts autoupdate disable   # Switch the updater off for good (persistent opt-out marker)
 scripts uninstall            # Cleanly remove all utilities, man pages, and completions
 scripts --help               # View command options and help
 ```
 
-### Transparent Updates & Scope Protection
-* **Automatic Synchronization:** `scripts update` verifies SHA-256 digests, pulls upstream changes (when inside a git clone), updates binaries, installs completions and man pages, and cleans up deprecated utilities. (Aliases `sync` and `install` are supported).
+### Runtime and update policy
+
+Nothing in this repository starts by itself. No utility ships an autostart
+entry, a timer or a shell-profile snippet, and installing or updating never
+edits your startup files. Persistence is only ever created by an explicit verb:
+`scripts autoupdate enable`, `<utility> --setup-timer`,
+`<utility> --install-service`, `scripts nautilus install`.
+
+The package **updater is the single exception, and it is on by default**:
+
+| Scope | Mechanism |
+| :--- | :--- |
+| System, Debian (`/usr/local/bin`) | `apt` Post-Invoke hook + systemd system timer |
+| System, Arch package (`/usr/bin`) | ALPM hook in **check-only** mode |
+| User (`~/.local/bin`) | systemd user timer |
+
+Check-only means the hook only compares the installed version with the newest
+release tag, reports it, and writes nothing — files owned by `pacman` are never
+rewritten by a network fetch. All mechanisms share one 24-hour stamp and one
+lock, and the automatic path never installs dependencies.
+
+To switch it off permanently:
+
+```bash
+scripts autoupdate disable
+scripts autoupdate status
+```
+
+The opt-out marker survives later `scripts update` runs; `scripts autoupdate
+enable all` removes it. The full text lives in
+[`docs/en/policy.md`](docs/en/policy.md) and [`docs/ru/policy.md`](docs/ru/policy.md).
+
 * **Scope Protection:** If you run `scripts update` and an existing installation is detected with mismatched privileges, `scripts` safely prompts you to choose the desired action rather than creating accidental duplicates.
-* **Automated Updates (Zero-Friction):** Stay effortlessly up to date across multiple environments:
-  * **Systemd Timers:** Daily scheduled updates with `Persistent=true` and randomized delay (`scripts autoupdate enable systemd`). Works in user space without root!
-  * **Interactive Shell Hook:** Silent background synchronization on terminal startup with 24-hour rate limit (`scripts autoupdate enable shell`). Supports Bash, Zsh, and Fish!
-  * **Cron Jobs:** Scheduled daily update via user crontab or `/etc/cron.daily` (`scripts autoupdate enable cron`).
-  * **APT Hook:** Silent, non-blocking background hook in `/etc/apt/apt.conf.d/99scripts` for Debian/Ubuntu systems (24h cooldown, detached execution).
-  * **Pacman Hook:** Silent, non-blocking ALPM background hook in `/etc/pacman.d/hooks/99scripts.hook` for Arch Linux & CachyOS (24h cooldown, detached execution).
-  * **Git Post-Merge Hook:** Automatically re-syncs utilities upon `git pull` in cloned repositories.
+* **Package Ownership:** `scripts update` refuses to overwrite files owned by the package manager and names the correct command (`paru -Syu`) instead. Two owners for one file is how the package database and the disk drift apart.
 
 ---
 
@@ -184,17 +214,21 @@ Every utility provides multi-level documentation:
    man scripts
    ```
 3. **Repository Specifications:** See [`docs/STANDARDS.md`](docs/STANDARDS.md) for detailed coding rules.
+4. **Policy:** See [`docs/en/policy.md`](docs/en/policy.md) and [`docs/ru/policy.md`](docs/ru/policy.md) for the supported platforms, the updater exception and how to switch it off.
 
 ---
 
 ## Shell Completions (Tab Key)
 
-Tab completion for command names works out-of-the-box in all shells (`sh`, `bash`, `zsh`, `fish`) because binaries live in `$PATH`.
+Tab completion for command names works in every shell — `sh`, `bash`, `zsh`, `fish` — because the commands are ordinary executables on `$PATH`. No completion file is needed for that, and none exists for `sh`, which has no completion mechanism.
 
 Rich argument and flag completions (`setup-user --<Tab>`, `scripts <Tab>`) are installed automatically for:
 * **Bash:** Installed to `~/.local/share/bash-completion/completions/` (or `/usr/share/bash-completion/completions/`)
 * **Zsh:** Installed to `~/.local/share/zsh/site-functions/` (or `/usr/local/share/zsh/site-functions/`)
 * **Fish:** Installed to `~/.config/fish/completions/` (or `/usr/share/fish/vendor_completions.d/`)
+
+Anything shell-specific in this README is written for POSIX `sh`. For `fish`,
+use `fish_add_path ~/.local/bin` instead of the `export PATH=...` line above.
 
 ---
 
